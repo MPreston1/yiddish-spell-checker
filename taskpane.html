@@ -5,6 +5,31 @@
   <meta http-equiv="X-UA-Compatible" content="IE=Edge" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Yiddish Checker</title>
+  <script>
+    /* Diagnostics that work even if the add-in's own scripts fail to load or start. */
+    (function () {
+      var lines = [];
+      function render() {
+        var d = document.getElementById("diag");
+        if (d && lines.length) { d.style.display = "block"; d.textContent = lines.join("\n"); }
+      }
+      function add(msg) { lines.push(msg); render(); }
+      document.addEventListener("DOMContentLoaded", render);
+      window.addEventListener("error", function (ev) {
+        if (window.__ycStarted) return;
+        var t = ev.target;
+        if (t && t.tagName === "SCRIPT") add("Could not load: " + (t.getAttribute("src") || "a script"));
+        else add("Script error: " + (ev.message || "unknown") + (ev.filename ? " (" + String(ev.filename).split("/").pop() + ":" + ev.lineno + ")" : ""));
+      }, true);
+      setTimeout(function () {
+        if (window.__ycStarted) return;
+        add("The add-in has not started.\n"
+          + "  Office.js loaded: " + (typeof Office !== "undefined") + "\n"
+          + "  checker.js loaded: " + (typeof YiddishChecker !== "undefined") + "\n"
+          + "  taskpane.js ran: " + !!window.__ycScriptRan + (window.__ycBuild ? " (build " + window.__ycBuild + ")" : ""));
+      }, window.__ycDiagMs || 6000);
+    })();
+  </script>
   <script src="https://appsforoffice.officeapps.live.com/lib/1/hosted/office.js"></script>
   <style>
     :root { color-scheme: light dark; --bd: #8884; --muted: #8889; --accent: #2b6cb0; }
@@ -35,12 +60,14 @@
     .suggs small { color: var(--muted); }
     .hint { color: var(--muted); font-size: 12px; }
     #unsupported { display: none; }
+    #diag { display: none; white-space: pre-wrap; font: 12px/1.4 ui-monospace, Menlo, monospace; border: 1px solid #c33; border-radius: 4px; padding: 6px; margin: 6px 0; }
+    #fileHint { display: none; }
   </style>
 </head>
 <body>
   <div id="unsupported">This add-in works in Word only.</div>
   <div id="app">
-    <h1>Yiddish Checker</h1>
+    <h1>Yiddish Checker <span class="hint">build 3</span></h1>
     <div class="bar">
       <button id="btnCheck" class="primary" disabled>Check document</button>
       <button id="btnClear" disabled>Clear highlights</button>
@@ -48,6 +75,8 @@
       <input id="fileInput" type="file" style="display:none" />
     </div>
     <div id="status">Loading…</div>
+    <pre id="diag"></pre>
+    <div id="fileHint" class="hint">If no file window opened, this version of Word may not allow file pickers inside add-ins. In that case put yiddish.uspell.dat next to taskpane.html on the web host, and it will be loaded from there.</div>
 
     <details>
       <summary>Settings</summary>

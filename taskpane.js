@@ -3,6 +3,8 @@
 "use strict";
 
 (function () {
+  window.__ycScriptRan = true;
+  window.__ycBuild = 3;
   const WORDLIST_URL = "yiddish.uspell.dat";   // looked for next to taskpane.html, wherever it is hosted
   const YELLOW = "#FFFF00";
   const TURQUOISE = "#00FFFF";
@@ -451,7 +453,10 @@
 
     $("btnCheck").addEventListener("click", checkDocument);
     $("btnClear").addEventListener("click", clearHighlights);
-    $("btnLoad").addEventListener("click", () => $("fileInput").click());
+    $("btnLoad").addEventListener("click", () => {
+      $("fileHint").style.display = "block";
+      $("fileInput").click();
+    });
     $("fileInput").addEventListener("change", async (ev) => {
       const f = ev.target.files && ev.target.files[0];
       if (!f) return;
@@ -481,6 +486,7 @@
   }, 10000);
   Office.onReady((info) => {
     started = true;
+    window.__ycStarted = true;
     if (info.host === Office.HostType.Word) init();
     else { $("app").style.display = "none"; $("unsupported").style.display = "block"; }
   });
