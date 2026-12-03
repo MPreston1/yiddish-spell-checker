@@ -33,6 +33,16 @@
   function lsSet(key, value) {
     try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) { /* ignore */ }
   }
+  // Word's embedded browser can leave an IndexedDB or network request pending
+  // forever without an error, so every such call gets a time limit.
+  const LIMITS = window.YC_TIMEOUTS || { idb: 3000, fetch: 15000 };
+  function withTimeout(promise, ms, what) {
+    return new Promise((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error(what + " timed out")), ms);
+      promise.then((v) => { clearTimeout(t); resolve(v); }, (e) => { clearTimeout(t); reject(e); });
+    });
+  }
+
   function idb() {
     return new Promise((resolve, reject) => {
       const r = indexedDB.open("yiddish-checker", 1);
@@ -41,7 +51,9 @@
       r.onerror = () => reject(r.error);
     });
   }
-  async function idbGet(key) {
+  function idbGet(key) { return withTimeout(idbGetRaw(key), LIMITS.idb, "reading the saved copy"); }
+  function idbSet(key, value) { return withTimeout(idbSetRaw(key, value), LIMITS.idb, "saving the copy"); }
+  async function idbGetRaw(key) {
     const db = await idb();
     return new Promise((resolve, reject) => {
       const q = db.transaction("kv").objectStore("kv").get(key);
@@ -49,7 +61,7 @@
       q.onerror = () => reject(q.error);
     });
   }
-  async function idbSet(key, value) {
+  async function idbSetRaw(key, value) {
     const db = await idb();
     return new Promise((resolve, reject) => {
       const tx = db.transaction("kv", "readwrite");
@@ -57,6 +69,15 @@
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
     });
+  }
+
+  async function saveList(text) {
+    try { await idbSet("wordlist", text); return; } catch (e) { /* try localStorage */ }
+    try { localStorage.setItem("yc.wordlist", text); } catch (e) { /* too big or unavailable; the file will have to be chosen again next time */ }
+  }
+  async function loadSavedList() {
+    try { const v = await idbGet("wordlist"); if (v) return v; } catch (e) { /* try localStorage */ }
+    try { return localStorage.getItem("yc.wordlist") || null; } catch (e) { return null; }
   }
 
   // ------------------------------------------------------------------- UI
@@ -153,8 +174,8 @@
     applySettingsToChecker();
     state.listLoaded = n > 0;
     setStatus(n ? "Word list: " + n.toLocaleString() + " words (" + label + ")." : "The word list was empty.");
-    if (cache && n) { try { await idbSet("wordlist", text); } catch (e) { /* ignore */ } }
     setBusy(false);
+    if (cache && n) await saveList(text);
   }
 
   /**
@@ -166,15 +187,30 @@
   async function loadWordList() {
     setStatus("Loading word list…");
     await tick();
+    const url = new URL(WORDLIST_URL, window.location.href).href;
+    let why = "";
     try {
-      const resp = await fetch(WORDLIST_URL, { cache: "no-store" });
-      if (resp.ok) { await useListText(await resp.text(), "from web location", true); return; }
-    } catch (e) { /* not available there; fall through */ }
-    try {
-      const saved = await idbGet("wordlist");
-      if (saved) { await useListText(saved, "saved copy", false); return; }
-    } catch (e) { /* no saved copy available */ }
-    setStatus("No word list found. Click “Load word list…” and choose yiddish.uspell.dat,\nor put that file next to taskpane.html where the add-in is hosted.");
+      const resp = await withTimeout(fetch(url, { cache: "no-store" }), LIMITS.fetch, "the request");
+      if (!resp.ok) {
+        why = "HTTP " + resp.status + (resp.statusText ? " " + resp.statusText : "");
+      } else {
+        const text = await withTimeout(resp.text(), LIMITS.fetch, "the download");
+        if (/^\s*</.test(text)) why = "the address returned a web page, not a word list";
+        else { await useListText(text, "from web location", true); return; }
+      }
+    } catch (e) {
+      why = e && e.message ? e.message : String(e);
+    }
+    const webNote = "Web copy unavailable (" + url + ": " + why + ").";
+    setStatus("Looking for a saved copy…\n" + webNote);
+    await tick();
+    const saved = await loadSavedList();
+    if (saved) {
+      await useListText(saved, "saved copy", false);
+      setStatus($("status").textContent + "\n" + webNote);
+      return;
+    }
+    setStatus(webNote + "\nClick “Load word list…” and choose yiddish.uspell.dat instead.");
     setBusy(false);
   }
 
@@ -403,7 +439,7 @@
     }
   }
 
-  function init() {
+  function initInner() {
     if (!Office.context.requirements.isSetSupported("WordApi", "1.3")) {
       setStatus("This version of Word is too old for this add-in (needs WordApi 1.3).");
       return;
@@ -430,7 +466,21 @@
     loadWordList();
   }
 
+  function init() {
+    try { initInner(); }
+    catch (e) { reportError(e); setStatus("The add-in failed to start: " + (e && e.message ? e.message : e)); }
+  }
+
+  if (typeof Office === "undefined") {
+    setStatus("Office.js did not load, so the add-in can't start. Check your internet connection and reopen the pane.");
+    return;
+  }
+  let started = false;
+  setTimeout(() => {
+    if (!started) setStatus("Still waiting for Office to start the add-in… If this stays, close and reopen the pane.");
+  }, 10000);
   Office.onReady((info) => {
+    started = true;
     if (info.host === Office.HostType.Word) init();
     else { $("app").style.display = "none"; $("unsupported").style.display = "block"; }
   });
