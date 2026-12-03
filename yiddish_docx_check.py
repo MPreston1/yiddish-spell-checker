@@ -12,6 +12,8 @@ Produces:
 Usage:
   python3 yiddish_docx_check.py yiddish.uspell.dat mydoc.docx
   python3 yiddish_docx_check.py yiddish.uspell.dat mydoc.docx --ignore-points
+  python3 yiddish_docx_check.py yiddish.uspell.dat mydoc.docx --fold-digraphs
+  python3 yiddish_docx_check.py yiddish.uspell.dat mydoc.docx --clitics "ס,מ,ז"
   python3 yiddish_docx_check.py yiddish.uspell.dat mydoc.docx --no-suggest
 
 Requires:  pip install python-docx
@@ -35,19 +37,45 @@ from docx.text.run import Run
 # Normalization and tokenizing
 # --------------------------------------------------------------------------
 
-# Hebrew points/marks: niqqud, dagesh, rafe, etc.
-POINTS_RE = re.compile("[\u0591-\u05C7]")
+# Hebrew points/marks: cantillation, niqqud, dagesh, rafe, etc.
+# Deliberately NOT included: maqaf U+05BE (the Hebrew-script hyphen "־"),
+# paseq U+05C0, sof pasuq U+05C3 and nun hafukha U+05C6. Those are punctuation
+# and must separate words.
+_POINTS = "\u0591-\u05BD\u05BF\u05C1\u05C2\u05C4\u05C5\u05C7"
+POINTS_RE = re.compile(f"[{_POINTS}]")
+
+# Apostrophe-like characters that mark a contraction (ס׳איז, מ׳זאָל):
+# Hebrew geresh, ASCII apostrophe, and the curly quotes Word may insert.
+APOS_CHARS = "\u05F3'\u2019\u2018"
+APOS_RE = re.compile(f"[{APOS_CHARS}]")
+APOS_MAP = str.maketrans({"'": "\u05F3", "\u2019": "\u05F3", "\u2018": "\u05F3"})
+
+# Hyphens that separate the parts of a compound (קאָמפּיוטער־שפּילער).
+HYPHEN_RE = re.compile("[\u05BE\\-\u2010\u2011]")
 
 # A "word": Hebrew-script letters and points, allowing an internal
-# geresh/gershayim/apostrophe/quote between letters (e.g. צ״ק, ס׳).
-_LET = "[\u05D0-\u05EA\u05F0-\u05F2\u05B0-\u05C7\uFB1D-\uFB4F]"
-WORD_RE = re.compile(f"{_LET}+(?:[\u05F3\u05F4\"'\u2019]{_LET}+)*")
+# apostrophe (contraction) or gershayim/double quote (abbreviation, צ״ק)
+# between letters. Hyphens end a word.
+_LET = f"[\u05D0-\u05EA\u05F0-\u05F2{_POINTS}\uFB1D-\uFB4F]"
+WORD_RE = re.compile(f"{_LET}+(?:[{APOS_CHARS}\u05F4\"]{_LET}+)*")
 
 
-def norm(s: str) -> str:
+# Optional folding of the Yiddish digraph ligatures into their two-letter
+# spellings, so װ/וו, ײ/יי and ױ/וי compare equal (see --fold-digraphs).
+FOLD_MAP = str.maketrans({"\u05F0": "וו", "\u05F1": "וי", "\u05F2": "יי"})
+FOLD = False
+
+
+def nfc(s: str) -> str:
     """NFC. This also decomposes Hebrew presentation forms (אַ, פֿ, ײַ ...)
     into base letter + combining point, so both ways of typing compare equal."""
     return unicodedata.normalize("NFC", s)
+
+
+def norm(s: str) -> str:
+    """Comparison form: NFC, plus digraph folding if enabled."""
+    s = nfc(s).translate(APOS_MAP)
+    return s.translate(FOLD_MAP) if FOLD else s
 
 
 def loose(s: str) -> str:
@@ -70,9 +98,14 @@ class WordList:
                     continue
                 # Take the first whitespace-separated field, in case some
                 # lines carry extra data.
-                w = norm(w.split()[0])
-                self.strict.add(w)
-                self.loose_map[POINTS_RE.sub("", w)].add(w)
+                # A hyphenated entry is stored as its separate parts.
+                for part in HYPHEN_RE.split(w.split()[0]):
+                    if not part:
+                        continue
+                    orig = nfc(part)       # form shown in suggestions
+                    w2 = norm(orig)        # form used for comparing
+                    self.strict.add(w2)
+                    self.loose_map[POINTS_RE.sub("", w2)].add(orig)
         self._deletes = None
 
     # -- suggestions ------------------------------------------------------
@@ -142,6 +175,35 @@ def classify(word, wl, ignore_points):
     return "unknown"
 
 
+def check_token(word, start, wl, ignore_points, clitics):
+    """Check one WORD_RE match. Returns a list of (start, end, text, status)
+    pieces, status being 'ok', 'points' or 'unknown'.
+
+    A token with an apostrophe (ס׳איז) is accepted if the whole thing is in
+    the list. Otherwise it is split at the apostrophe, and each piece must be
+    a listed word or one of the known clitics (ס׳, מ׳ ...), which are
+    accepted on their own."""
+    end = start + len(word)
+    whole = classify(word, wl, ignore_points)
+    if whole == "ok" or not APOS_RE.search(word):
+        return [(start, end, word, whole)]
+
+    pieces = []
+    pos = 0
+    for m in list(APOS_RE.finditer(word)) + [None]:
+        stop = m.start() if m else len(word)
+        part = word[pos:stop]
+        if part:
+            if loose(part) in clitics:
+                pieces.append((start + pos, start + stop, part, "ok"))
+            else:
+                pieces.append((start + pos, start + stop, part,
+                               classify(part, wl, ignore_points)))
+        if m:
+            pos = m.end()
+    return pieces
+
+
 # --------------------------------------------------------------------------
 # Document walking and highlighting
 # --------------------------------------------------------------------------
@@ -158,12 +220,15 @@ def iter_paragraphs(doc):
                 parts.append(hf._element)
             except Exception:
                 pass
+    # Headers/footers can be shared between sections, so skip repeats. Keep the
+    # elements themselves in the set (not id()s, which can be reused once a
+    # temporary object is freed and would make paragraphs get skipped).
     seen = set()
     for part in parts:
         for p in part.iter(qn("w:p")):
-            if id(p) in seen:
+            if p in seen:
                 continue
-            seen.add(id(p))
+            seen.add(p)
             yield Paragraph(p, None)
 
 
@@ -190,7 +255,7 @@ def highlight(r_el, color):
     Run(r_el, None).font.highlight_color = color
 
 
-def process_paragraph(p, wl, ignore_points, counts, status_of):
+def process_paragraph(p, wl, ignore_points, clitics, counts, status_of):
     runs = paragraph_runs(p)
     if not runs:
         return
@@ -202,15 +267,15 @@ def process_paragraph(p, wl, ignore_points, counts, status_of):
     # Find flagged spans (start, end, color) in paragraph coordinates.
     spans = []
     for m in WORD_RE.finditer(full):
-        word = m.group(0)
-        st = classify(word, wl, ignore_points)
-        key = norm(word)
-        counts[key] += 1
-        status_of[key] = st
-        if st == "unknown":
-            spans.append((m.start(), m.end(), WD_COLOR_INDEX.YELLOW))
-        elif st == "points":
-            spans.append((m.start(), m.end(), WD_COLOR_INDEX.TURQUOISE))
+        for ps, pe, text, st in check_token(m.group(0), m.start(), wl,
+                                            ignore_points, clitics):
+            key = nfc(text)
+            counts[key] += 1
+            status_of[key] = st
+            if st == "unknown":
+                spans.append((ps, pe, WD_COLOR_INDEX.YELLOW))
+            elif st == "points":
+                spans.append((ps, pe, WD_COLOR_INDEX.TURQUOISE))
     if not spans:
         return
 
@@ -272,6 +337,12 @@ def main():
     ap.add_argument("-r", "--report", help="output .csv (default: <name>.report.csv)")
     ap.add_argument("--ignore-points", action="store_true",
                     help="treat words as correct if they match the list when vowel points are ignored")
+    ap.add_argument("--fold-digraphs", action="store_true",
+                    help="treat װ/וו, ײ/יי and ױ/וי as the same, in both the list "
+                         "and the document")
+    ap.add_argument("--clitics", default="ס,מ",
+                    help="comma-separated letters accepted before an apostrophe "
+                         "as contractions, e.g. ס׳איז, מ׳זאָל (default: ס,מ)")
     ap.add_argument("--no-suggest", action="store_true",
                     help="skip suggestions (faster)")
     args = ap.parse_args()
@@ -279,6 +350,11 @@ def main():
     base = args.docx[:-5] if args.docx.lower().endswith(".docx") else args.docx
     out_docx = args.output or base + ".checked.docx"
     out_csv = args.report or base + ".report.csv"
+
+    global FOLD
+    FOLD = args.fold_digraphs
+
+    clitics = {loose(c.strip()) for c in args.clitics.split(",") if c.strip()}
 
     print("Loading word list...", file=sys.stderr)
     wl = WordList(args.wordlist)
@@ -288,7 +364,7 @@ def main():
     counts = Counter()
     status_of = {}
     for p in iter_paragraphs(doc):
-        process_paragraph(p, wl, args.ignore_points, counts, status_of)
+        process_paragraph(p, wl, args.ignore_points, clitics, counts, status_of)
     doc.save(out_docx)
 
     flagged = [(w, status_of[w], n) for w, n in counts.items()

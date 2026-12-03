@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="X-UA-Compatible" content="IE=Edge" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Yiddish Checker</title>
+  <script src="https://appsforoffice.officeapps.live.com/lib/1/hosted/office.js"></script>
+  <style>
+    :root { color-scheme: light dark; --bd: #8884; --muted: #8889; --accent: #2b6cb0; }
+    * { box-sizing: border-box; }
+    body { font: 13px/1.4 -apple-system, system-ui, "Segoe UI", sans-serif; margin: 0; padding: 10px; }
+    h1 { font-size: 15px; margin: 0 0 8px; }
+    .bar { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+    button { font: inherit; padding: 4px 9px; border: 1px solid var(--bd); border-radius: 4px; background: transparent; color: inherit; cursor: pointer; }
+    button:hover:not(:disabled) { border-color: var(--accent); }
+    button:disabled { opacity: .45; cursor: default; }
+    button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    button.small { padding: 1px 6px; font-size: 12px; }
+    #status { color: var(--muted); margin: 4px 0 8px; min-height: 1.4em; white-space: pre-line; }
+    details { border: 1px solid var(--bd); border-radius: 4px; padding: 4px 8px; margin-bottom: 8px; }
+    summary { cursor: pointer; }
+    label { display: block; margin: 5px 0; }
+    input[type=text] { width: 7em; font: inherit; padding: 1px 4px; }
+    .row { border-top: 1px solid var(--bd); padding: 6px 0; }
+    .row .top { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }
+    .w { font-size: 17px; font-family: "Arial Hebrew", "Times New Roman", serif; }
+    .badge { font-size: 11px; padding: 0 5px; border-radius: 8px; color: #000; }
+    .badge.unknown { background: #ffeb3b; }
+    .badge.points { background: #4dd0e1; }
+    .count { color: var(--muted); font-size: 12px; }
+    .acts { margin-left: auto; display: flex; gap: 4px; }
+    .suggs { margin-top: 4px; display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+    .suggs .w { font-size: 16px; }
+    .suggs small { color: var(--muted); }
+    .hint { color: var(--muted); font-size: 12px; }
+    #unsupported { display: none; }
+  </style>
+</head>
+<body>
+  <div id="unsupported">This add-in works in Word only.</div>
+  <div id="app">
+    <h1>Yiddish Checker</h1>
+    <div class="bar">
+      <button id="btnCheck" class="primary" disabled>Check document</button>
+      <button id="btnClear" disabled>Clear highlights</button>
+      <button id="btnLoad" title="Choose your word list file (one word per line, UTF-8)">Load word list…</button>
+      <input id="fileInput" type="file" style="display:none" />
+    </div>
+    <div id="status">Loading…</div>
+
+    <details>
+      <summary>Settings</summary>
+      <label><input type="checkbox" id="optHighlight" /> Highlight in document (yellow = not in list, turquoise = differs only by vowel points)</label>
+      <label><input type="checkbox" id="optIgnorePoints" /> Ignore vowel points when comparing</label>
+      <label><input type="checkbox" id="optFold" /> Treat װ/ײ/ױ the same as וו/יי/וי</label>
+      <label>Contraction letters before an apostrophe (ס׳איז): <input type="text" id="optClitics" dir="rtl" /></label>
+      <div class="hint">Clearing highlights removes every yellow or turquoise highlight in the body, including any you added yourself in those colors.</div>
+    </details>
+
+    <div id="summary" class="hint"></div>
+    <div id="results"></div>
+  </div>
+
+  <script src="checker.js"></script>
+  <script src="taskpane.js"></script>
+</body>
+</html>
