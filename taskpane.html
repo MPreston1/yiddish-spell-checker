@@ -72,7 +72,7 @@
 <body>
   <div id="unsupported">This add-in works in Word only.</div>
   <div id="app">
-    <h1>Yiddish Checker <span class="hint">build 10</span></h1>
+    <h1>Yiddish Checker <span class="hint">build 11</span></h1>
     <div class="bar">
       <button id="btnCheck" class="primary" disabled>Check document</button>
       <button id="btnClear" disabled>Clear highlights</button>
@@ -94,7 +94,8 @@
       <div>Ignored words: <span id="ignCount">0</span> <button class="small" id="btnIgn" type="button">Show</button></div>
       <div id="ignList"></div>
       <div class="hint">“Ignore in doc” words are saved inside this document (when you save it) and apply only to it. “Ignore always” words are remembered by this add-in on this computer and apply to every document; they are not stored in your documents.</div>
-      <div class="hint">Clearing highlights removes every yellow or turquoise highlight in the body, including any you added yourself in those colors.</div>
+      <div class="hint">Clearing highlights removes every yellow or turquoise highlight in the body, including any you added yourself in those colors, and any word that is only partly highlighted.</div>
+      <div class="hint" id="diagLine"></div>
     </details>
 
     <div id="current">
@@ -110,7 +111,7 @@
     <div id="results"></div>
   </div>
 
-  <script src="checker.js?v=10"></script>
-  <script src="taskpane.js?v=10"></script>
+  <script src="checker.js?v=11"></script>
+  <script src="taskpane.js?v=11"></script>
 </body>
 </html>

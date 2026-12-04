@@ -4,8 +4,16 @@
 
 (function () {
   window.__ycScriptRan = true;
-  window.__ycBuild = 10;
+  window.__ycBuild = 11;
   const WORDLIST_URL = "yiddish.uspell.dat";   // looked for next to taskpane.html, wherever it is hosted
+  // Word reports null for "no highlight", "" for "mixed colours within the range" and a
+  // colour otherwise. Text typed after a highlighted fragment of a word is usually not
+  // highlighted, so a word can be half yellow and report "" (mixed): clear those too.
+  function ourOrMixed(v) {
+    if (v == null) return false;
+    const u = String(v).toUpperCase();
+    return u === "" || u === YELLOW || u === TURQUOISE;
+  }
   const YELLOW = "#FFFF00";
   const TURQUOISE = "#00FFFF";
   const BATCH = 40;                            // paragraphs per round trip
@@ -346,8 +354,7 @@
         if (reads.length) await ctx.sync();
         for (const [r, colour] of sets) r.font.highlightColor = colour;
         for (const r of reads) {
-          const c = (r.font.highlightColor || "").toUpperCase();
-          if (c === YELLOW || c === TURQUOISE) r.font.highlightColor = null;
+          if (ourOrMixed(r.font.highlightColor)) r.font.highlightColor = null;
         }
         await ctx.sync();
       }
@@ -512,28 +519,41 @@
     try {
       await runWord(async (ctx) => {
         stats.legacy = 0; stats.skipped = 0; stats.lastError = "";
-        const paras = ctx.document.body.paragraphs;
-        paras.load("items");
-        await ctx.sync();
+        // One cheap read of every paragraph's text and overall highlight; only paragraphs
+        // that are highlighted in yellow/turquoise, or in mixed colours, need a closer look.
+        let paras = ctx.document.body.paragraphs;
+        let haveHl = true;
+        try {
+          paras.load("text,font/highlightColor");
+          await ctx.sync();
+        } catch (e) {
+          haveHl = false;
+          paras = ctx.document.body.paragraphs;
+          paras.load("text");
+          await ctx.sync();
+        }
         const n = paras.items.length;
-        for (let b = 0; b < n; b += BATCH) {
-          const end = Math.min(n, b + BATCH);
-          const ranges = await rangesForBatch(ctx, paras, b, end, stats);
+        const ids = [];
+        for (let i = 0; i < n; i++) {
+          if (!HEBREW_RE.test(paras.items[i].text)) continue;
+          if (!haveHl || ourOrMixed(paras.items[i].font.highlightColor)) ids.push(i);
+        }
+        for (let b = 0; b < ids.length; b += BATCH) {
+          const slice = ids.slice(b, b + BATCH);
+          const ranges = await rangesForList(ctx, paras, slice, stats);
           const all = [];
           for (const items of ranges.values()) items.forEach((r) => { r.font.load("highlightColor"); all.push(r); });
           if (all.length) {
             await ctx.sync();
-            for (const r of all) {
-              const cur = (r.font.highlightColor || "").toUpperCase();
-              if (cur === YELLOW || cur === TURQUOISE) r.font.highlightColor = null;
-            }
+            for (const r of all) if (ourOrMixed(r.font.highlightColor)) r.font.highlightColor = null;
             await ctx.sync();
           }
-          setStatus("Clearing… " + end + " of " + n + " paragraphs");
+          setStatus("Clearing… " + Math.min(b + BATCH, ids.length) + " of " + ids.length + " paragraphs");
           await tick();
         }
       });
       setStatus("Highlights cleared." + summarizeStats(stats));
+      if (state.settings.auto) requestFullAuto(500);
     } catch (e) {
       reportError(e);
     }
@@ -686,6 +706,22 @@
   }
 
   const scopeNote = (scope) => scope === "doc" ? "in this document" : "in every document, from now on";
+
+  function showDiagnostics() {
+    const el2 = $("diagLine");
+    if (!el2) return;
+    const bits = [];
+    try {
+      const d = Office.context.diagnostics;
+      if (d) bits.push((d.host || "Office") + " " + (d.version || "?") + (d.platform ? " (" + d.platform + ")" : ""));
+    } catch (e) { /* not available */ }
+    const sup = (name, ver) => {
+      try { return Office.context.requirements.isSetSupported(name, ver) ? "yes" : "no"; } catch (e) { return "unknown"; }
+    };
+    bits.push("shared runtime 1.1: " + sup("SharedRuntime", "1.1"));
+    bits.push("WordApi 1.7: " + sup("WordApi", "1.7"));
+    el2.textContent = "Diagnostics: " + bits.join("; ");
+  }
 
   async function ignoreWord(rec, scope) {
     if (state.busy) return;
@@ -905,6 +941,7 @@
     state.settings = Object.assign(state.settings, lsGet("yc.settings", {}));
     state.personal = lsGet("yc.personal", []);
     state.docIgnored = loadDocIgnored();
+    showDiagnostics();
     writeSettingsToUI();
     applySettingsToChecker();
 
