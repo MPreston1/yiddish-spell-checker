@@ -4,7 +4,7 @@
 
 (function () {
   window.__ycScriptRan = true;
-  window.__ycBuild = 9;
+  window.__ycBuild = 10;
   const WORDLIST_URL = "yiddish.uspell.dat";   // looked for next to taskpane.html, wherever it is hosted
   const YELLOW = "#FFFF00";
   const TURQUOISE = "#00FFFF";
@@ -43,7 +43,7 @@
 
   const state = {
     checker: new YiddishChecker.Checker(),
-    settings: { highlight: true, ignorePoints: false, fold: false, clitics: "ס,מ", auto: true },
+    settings: { highlight: true, ignorePoints: false, fold: false, clitics: "ס,מ", auto: true, suggest: true },
     personal: [],         // ignored in every document (this computer)
     docIgnored: [],       // ignored in this document only (stored inside the document)
     results: new Map(),   // word -> { word, status, occ: [{p,t,token}], next: 0, suggestions: null }
@@ -130,6 +130,8 @@
     state.settings.fold = $("optFold").checked;
     state.settings.clitics = $("optClitics").value;
     state.settings.auto = $("optAuto").checked;
+    state.settings.suggest = $("optSuggest").checked;
+    if (state.settings.suggest) onCursorMoved(); else hideCurrent();
     lsSet("yc.settings", state.settings);
     applySettingsToChecker();
     if (state.settings.auto) requestFullAuto(300);
@@ -145,6 +147,7 @@
     $("optFold").checked = state.settings.fold;
     $("optClitics").value = state.settings.clitics;
     $("optAuto").checked = state.settings.auto !== false;
+    $("optSuggest").checked = state.settings.suggest !== false;
   }
 
   function el(tag, props, children) {
@@ -776,7 +779,7 @@
   }
 
   async function refreshCurrentWord() {
-    if (!state.listLoaded || state.busy) return;
+    if (!state.listLoaded || state.busy || state.settings.suggest === false) return;
     if (selRunning) { selAgain = true; return; }
     selRunning = true;
     try {
@@ -917,7 +920,7 @@
       setBusy(true);
       await useListText(await f.text(), f.name, true);
     });
-    ["optHighlight", "optIgnorePoints", "optFold", "optClitics", "optAuto"].forEach((id) =>
+    ["optHighlight", "optIgnorePoints", "optFold", "optClitics", "optAuto", "optSuggest"].forEach((id) =>
       $(id).addEventListener("change", readSettingsFromUI));
     $("results").addEventListener("click", onResultsClick);
     $("current").addEventListener("click", onCurrentClick);
