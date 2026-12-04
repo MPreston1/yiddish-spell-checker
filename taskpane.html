@@ -72,7 +72,7 @@
 <body>
   <div id="unsupported">This add-in works in Word only.</div>
   <div id="app">
-    <h1>Yiddish Checker <span class="hint">build 8</span></h1>
+    <h1>Yiddish Checker <span class="hint">build 9</span></h1>
     <div class="bar">
       <button id="btnCheck" class="primary" disabled>Check document</button>
       <button id="btnClear" disabled>Clear highlights</button>
@@ -85,6 +85,7 @@
 
     <details>
       <summary>Settings</summary>
+      <label><input type="checkbox" id="optAuto" /> Check automatically while this pane is open (re-checks edited paragraphs a moment after you stop typing)</label>
       <label><input type="checkbox" id="optHighlight" /> Highlight in document (yellow = not in list, turquoise = differs only by vowel points)</label>
       <label><input type="checkbox" id="optIgnorePoints" /> Ignore vowel points when comparing</label>
       <label><input type="checkbox" id="optFold" /> Treat װ/ײ/ױ the same as וו/יי/וי</label>
@@ -108,7 +109,7 @@
     <div id="results"></div>
   </div>
 
-  <script src="checker.js?v=8"></script>
-  <script src="taskpane.js?v=8"></script>
+  <script src="checker.js?v=9"></script>
+  <script src="taskpane.js?v=9"></script>
 </body>
 </html>

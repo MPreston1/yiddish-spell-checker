@@ -4,7 +4,7 @@
 
 (function () {
   window.__ycScriptRan = true;
-  window.__ycBuild = 8;
+  window.__ycBuild = 9;
   const WORDLIST_URL = "yiddish.uspell.dat";   // looked for next to taskpane.html, wherever it is hosted
   const YELLOW = "#FFFF00";
   const TURQUOISE = "#00FFFF";
@@ -43,11 +43,12 @@
 
   const state = {
     checker: new YiddishChecker.Checker(),
-    settings: { highlight: true, ignorePoints: false, fold: false, clitics: "ס,מ" },
+    settings: { highlight: true, ignorePoints: false, fold: false, clitics: "ס,מ", auto: true },
     personal: [],         // ignored in every document (this computer)
     docIgnored: [],       // ignored in this document only (stored inside the document)
     results: new Map(),   // word -> { word, status, occ: [{p,t,token}], next: 0, suggestions: null }
     busy: false,
+    snap: null,           // paragraph texts as of the last check (null = a full check is needed)
     listLoaded: false,
   };
 
@@ -128,9 +129,14 @@
     state.settings.ignorePoints = $("optIgnorePoints").checked;
     state.settings.fold = $("optFold").checked;
     state.settings.clitics = $("optClitics").value;
+    state.settings.auto = $("optAuto").checked;
     lsSet("yc.settings", state.settings);
     applySettingsToChecker();
-    if (state.results.size) setStatus("Settings changed. Run “Check document” again to refresh the results.");
+    if (state.settings.auto) requestFullAuto(300);
+    else {
+      cancelAuto();
+      if (state.results.size) setStatus("Settings changed. Run “Check document” again to refresh the results.");
+    }
   }
 
   function writeSettingsToUI() {
@@ -138,6 +144,7 @@
     $("optIgnorePoints").checked = state.settings.ignorePoints;
     $("optFold").checked = state.settings.fold;
     $("optClitics").value = state.settings.clitics;
+    $("optAuto").checked = state.settings.auto !== false;
   }
 
   function el(tag, props, children) {
@@ -202,6 +209,7 @@
     setStatus(n ? "Word list: " + n.toLocaleString() + " words (" + label + ")." : "The word list was empty.");
     setBusy(false);
     onSelectionChanged();
+    requestFullAuto(300);
     if (cache && n) await saveList(text);
   }
 
@@ -294,15 +302,70 @@
     return msg;
   }
 
-  async function checkDocument() {
+  /**
+   * Phase 2 of a check: for the listed paragraphs ([index, hasBad, staleHighlightPossible]),
+   * get Word's word ranges, record the problem words in state.results, and apply or clear
+   * highlights. Only these paragraphs cost Word round trips.
+   */
+  async function processParagraphs(ctx, paras, plan, stats, highlight, quiet) {
+    const checker = state.checker;
+    for (let b = 0; b < plan.length; b += BATCH) {
+      const slice = plan.slice(b, b + BATCH);
+      const staleOf = new Map(slice.map(([i, , st]) => [i, st]));
+      const ranges = await rangesForList(ctx, paras, slice.map((x) => x[0]), stats);
+
+      const sets = [];    // [range, colour] to apply
+      const reads = [];   // ranges whose old highlight must be read before deciding
+      for (const [i, items] of ranges) {
+        const stale = staleOf.get(i);
+        for (let j = 0; j < items.length; j++) {
+          const r = items[j];
+          const text = clean(r.text);
+          const pieces = checker.checkText(text);
+          if (!pieces.length) continue;
+          let worst = "ok";
+          for (const p of pieces) {
+            if (p.clitic) continue;
+            if (p.status === "ok") continue;
+            if (p.status === "unknown") worst = "unknown";
+            else if (worst !== "unknown") worst = "points";
+            const key = YiddishChecker.nfc(p.text);
+            let rec = state.results.get(key);
+            if (!rec) { rec = { word: key, status: p.status, occ: [], next: 0, suggestions: null }; state.results.set(key, rec); }
+            rec.occ.push({ p: i, t: j, token: text, piece: p.text });
+          }
+          if (!highlight) continue;
+          if (worst !== "ok") sets.push([r, worst === "unknown" ? YELLOW : TURQUOISE]);
+          else if (stale) { r.font.load("highlightColor"); reads.push(r); }
+        }
+      }
+      if (highlight && (sets.length || reads.length)) {
+        if (reads.length) await ctx.sync();
+        for (const [r, colour] of sets) r.font.highlightColor = colour;
+        for (const r of reads) {
+          const c = (r.font.highlightColor || "").toUpperCase();
+          if (c === YELLOW || c === TURQUOISE) r.font.highlightColor = null;
+        }
+        await ctx.sync();
+      }
+      if (!quiet) setStatus("Checking… " + Math.min(b + BATCH, plan.length) + " of " + plan.length + " paragraphs");
+      await tick();
+    }
+  }
+
+  // `fromAuto` must be exactly true (this function is also a click handler, which passes an event).
+  async function checkDocument(fromAuto) {
     if (state.busy || !state.listLoaded) return;
+    const quiet = fromAuto === true;
     setBusy(true);
-    state.results = new Map();
-    $("results").textContent = "";
-    $("summary").textContent = "";
+    if (!quiet) {
+      $("results").textContent = "";
+      $("summary").textContent = "";
+    }
     const highlight = state.settings.highlight;
     const checker = state.checker;
     let words = 0;
+    let newSnap = null;
     const stats = { legacy: 0, skipped: 0, lastError: "" };
     try {
       await runWord(async (ctx) => {
@@ -324,9 +387,11 @@
           await ctx.sync();
         }
         const n = paras.items.length;
+        const texts = [];
         const plan = [];   // paragraphs that need Word ranges: [index, hasBad, staleHighlightPossible]
         for (let i = 0; i < n; i++) {
           const ptext = clean(paras.items[i].text);
+          texts.push(ptext);
           if (!HEBREW_RE.test(ptext)) continue;
           const pieces = checker.checkText(ptext);
           let hasBad = false;
@@ -345,59 +410,96 @@
           }
           if (hasBad || stale) plan.push([i, hasBad, stale]);
         }
-        setStatus("Checking… found " + plan.length + " paragraph" + (plan.length === 1 ? "" : "s") + " to look at");
-        await tick();
-
-        // Phase 2 (slower): only for those paragraphs, get the word ranges from Word.
-        for (let b = 0; b < plan.length; b += BATCH) {
-          const slice = plan.slice(b, b + BATCH);
-          const staleOf = new Map(slice.map(([i, , st]) => [i, st]));
-          const ranges = await rangesForList(ctx, paras, slice.map((x) => x[0]), stats);
-
-          const sets = [];    // [range, colour] to apply
-          const reads = [];   // ranges whose old highlight must be read before deciding
-          for (const [i, items] of ranges) {
-            const stale = staleOf.get(i);
-            for (let j = 0; j < items.length; j++) {
-              const r = items[j];
-              const text = clean(r.text);
-              const pieces = checker.checkText(text);
-              if (!pieces.length) continue;
-              let worst = "ok";
-              for (const p of pieces) {
-                if (p.clitic) continue;
-                if (p.status === "ok") continue;
-                if (p.status === "unknown") worst = "unknown";
-                else if (worst !== "unknown") worst = "points";
-                const key = YiddishChecker.nfc(p.text);
-                let rec = state.results.get(key);
-                if (!rec) { rec = { word: key, status: p.status, occ: [], next: 0, suggestions: null }; state.results.set(key, rec); }
-                rec.occ.push({ p: i, t: j, token: text, piece: p.text });
-              }
-              if (!highlight) continue;
-              if (worst !== "ok") sets.push([r, worst === "unknown" ? YELLOW : TURQUOISE]);
-              else if (stale) { r.font.load("highlightColor"); reads.push(r); }
-            }
-          }
-          if (highlight && (sets.length || reads.length)) {
-            if (reads.length) await ctx.sync();
-            for (const [r, colour] of sets) r.font.highlightColor = colour;
-            for (const r of reads) {
-              const c = (r.font.highlightColor || "").toUpperCase();
-              if (c === YELLOW || c === TURQUOISE) r.font.highlightColor = null;
-            }
-            await ctx.sync();
-          }
-          setStatus("Checking… " + Math.min(b + BATCH, plan.length) + " of " + plan.length + " paragraphs");
+        if (!quiet) {
+          setStatus("Checking… found " + plan.length + " paragraph" + (plan.length === 1 ? "" : "s") + " to look at");
           await tick();
         }
+        await processParagraphs(ctx, paras, plan, stats, highlight, quiet);
+        newSnap = texts;
       });
-      setStatus("Checked " + words.toLocaleString() + " words." + summarizeStats(stats));
+      state.snap = newSnap;
+      setStatus((quiet ? "Checked automatically: " : "Checked ") + words.toLocaleString() + " words." + summarizeStats(stats));
       renderResults();
     } catch (e) {
       reportError(e);
     }
     setBusy(false);
+    if (quiet) onCursorMoved();
+  }
+
+  // ------------------------------------------------------- automatic checking
+  // While the pane is open and "Check automatically" is on, the document is re-checked
+  // shortly after you stop moving or typing. Only paragraphs whose text changed are
+  // re-checked; if paragraphs were added or removed, the whole document is re-checked.
+  let autoTimer = null;
+  const AUTO_DELAY = 1500;
+
+  function cancelAuto() { if (autoTimer) { clearTimeout(autoTimer); autoTimer = null; } }
+  function scheduleAuto(ms) {
+    if (!state.settings.auto || !state.listLoaded) return;
+    cancelAuto();
+    autoTimer = setTimeout(runAuto, ms == null ? AUTO_DELAY : ms);
+  }
+  /** Settings, word list or ignore lists changed: everything needs checking again. */
+  function requestFullAuto(ms) {
+    state.snap = null;
+    scheduleAuto(ms);
+  }
+
+  async function runAuto() {
+    autoTimer = null;
+    if (!state.settings.auto || !state.listLoaded) return;
+    if (state.busy) { scheduleAuto(1000); return; }
+    if (!state.snap) { await checkDocument(true); return; }
+    setBusy(true);
+    let fullNeeded = false;
+    try {
+      const highlight = state.settings.highlight;
+      const checker = state.checker;
+      const stats = { legacy: 0, skipped: 0, lastError: "" };
+      let changedCount = 0;
+      await runWord(async (ctx) => {
+        const paras = ctx.document.body.paragraphs;
+        paras.load("text");
+        await ctx.sync();
+        const n = paras.items.length;
+        if (n !== state.snap.length) { fullNeeded = true; return; }
+        const changed = [];
+        const texts = [];
+        for (let i = 0; i < n; i++) {
+          const t = clean(paras.items[i].text);
+          texts.push(t);
+          if (t !== state.snap[i]) changed.push(i);
+        }
+        if (!changed.length) return;
+        changedCount = changed.length;
+        // Forget what was recorded for the edited paragraphs, then record them afresh.
+        const gone = new Set(changed);
+        for (const [key, rec] of Array.from(state.results)) {
+          rec.occ = rec.occ.filter((o) => !gone.has(o.p));
+          if (!rec.occ.length) state.results.delete(key);
+        }
+        const plan = [];
+        for (const i of changed) {
+          if (!HEBREW_RE.test(texts[i])) continue;
+          const hasBad = checker.checkText(texts[i]).some((p) => !p.clitic && p.status !== "ok");
+          // An edited paragraph may have inherited an old highlight, so look at its words too.
+          if (hasBad || highlight) plan.push([i, hasBad, highlight]);
+        }
+        await processParagraphs(ctx, paras, plan, stats, highlight, true);
+        state.snap = texts;
+      });
+      if (changedCount) {
+        renderResults();
+        const note = summarizeStats(stats);
+        if (note) setStatus(note.trim());
+      }
+    } catch (e) {
+      setStatus("Automatic check failed: " + describeError(e));
+    }
+    setBusy(false);
+    if (fullNeeded) { await checkDocument(true); return; }
+    onCursorMoved();
   }
 
   async function clearHighlights() {
@@ -576,7 +678,8 @@
       if (scope === "doc") state.docIgnored = []; else state.personal = [];
     } else return;
     persistIgnored(scope);
-    setStatus("Ignored-words list updated. Run “Check document” again to see the effect.");
+    if (state.settings.auto) { requestFullAuto(300); setStatus("Ignored-words list updated. Checking again…"); }
+    else setStatus("Ignored-words list updated. Run “Check document” again to see the effect.");
   }
 
   const scopeNote = (scope) => scope === "doc" ? "in this document" : "in every document, from now on";
@@ -662,9 +765,14 @@
     return { piece, token };
   }
 
-  function onSelectionChanged() {
+  // Refresh the word-under-cursor panel only (no automatic check).
+  function onCursorMoved() {
     if (selTimer) clearTimeout(selTimer);
     selTimer = setTimeout(refreshCurrentWord, 350);
+  }
+  function onSelectionChanged() {
+    onCursorMoved();
+    scheduleAuto();
   }
 
   async function refreshCurrentWord() {
@@ -691,7 +799,7 @@
       hideCurrent();
     } finally {
       selRunning = false;
-      if (selAgain) { selAgain = false; onSelectionChanged(); }
+      if (selAgain) { selAgain = false; onCursorMoved(); }
     }
   }
 
@@ -713,7 +821,8 @@
         await ctx.sync();
         done = true;
       });
-      setStatus(done ? "Replaced. Run “Check document” again to refresh the list." : "The cursor has moved. Click the word again.");
+      if (done && state.settings.auto) scheduleAuto(500);
+      setStatus(done ? (state.settings.auto ? "Replaced." : "Replaced. Run “Check document” again to refresh the list.") : "The cursor has moved. Click the word again.");
     } catch (e) { reportError(e); }
   }
 
@@ -808,7 +917,7 @@
       setBusy(true);
       await useListText(await f.text(), f.name, true);
     });
-    ["optHighlight", "optIgnorePoints", "optFold", "optClitics"].forEach((id) =>
+    ["optHighlight", "optIgnorePoints", "optFold", "optClitics", "optAuto"].forEach((id) =>
       $(id).addEventListener("change", readSettingsFromUI));
     $("results").addEventListener("click", onResultsClick);
     $("current").addEventListener("click", onCurrentClick);
