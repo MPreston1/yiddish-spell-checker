@@ -62,12 +62,17 @@
     #unsupported { display: none; }
     #diag { display: none; white-space: pre-wrap; font: 12px/1.4 ui-monospace, Menlo, monospace; border: 1px solid #c33; border-radius: 4px; padding: 6px; margin: 6px 0; }
     #fileHint { display: none; }
+    #current { display: none; border: 1px solid var(--accent); border-radius: 4px; padding: 6px 8px; margin-bottom: 8px; }
+    #current .top { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }
+    #current .w { font-size: 18px; }
+    .ign { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 3px 0; }
+    #ignList { display: none; max-height: 12em; overflow: auto; border-top: 1px solid var(--bd); margin-top: 4px; padding-top: 4px; }
   </style>
 </head>
 <body>
   <div id="unsupported">This add-in works in Word only.</div>
   <div id="app">
-    <h1>Yiddish Checker <span class="hint">build 4</span></h1>
+    <h1>Yiddish Checker <span class="hint">build 5</span></h1>
     <div class="bar">
       <button id="btnCheck" class="primary" disabled>Check document</button>
       <button id="btnClear" disabled>Clear highlights</button>
@@ -84,14 +89,26 @@
       <label><input type="checkbox" id="optIgnorePoints" /> Ignore vowel points when comparing</label>
       <label><input type="checkbox" id="optFold" /> Treat װ/ײ/ױ the same as וו/יי/וי</label>
       <label>Contraction letters before an apostrophe (ס׳איז): <input type="text" id="optClitics" dir="rtl" /></label>
+      <div>Ignored words: <span id="ignCount">0</span> <button class="small" id="btnIgn" type="button">Show</button></div>
+      <div id="ignList"></div>
+      <div class="hint">Ignored words are remembered by this add-in on this computer and apply to every document. They are not stored in your documents.</div>
       <div class="hint">Clearing highlights removes every yellow or turquoise highlight in the body, including any you added yourself in those colors.</div>
     </details>
+
+    <div id="current">
+      <div class="top">
+        <span id="curWord" class="w" dir="rtl" lang="yi"></span>
+        <span id="curBadge" class="badge"></span>
+        <span class="acts"><button class="small" data-act="cur-ignore" title="Treat this word as correct, in every document, from now on">Ignore always</button></span>
+      </div>
+      <div id="curSuggs" class="suggs"></div>
+    </div>
 
     <div id="summary" class="hint"></div>
     <div id="results"></div>
   </div>
 
-  <script src="checker.js?v=4"></script>
-  <script src="taskpane.js?v=4"></script>
+  <script src="checker.js?v=5"></script>
+  <script src="taskpane.js?v=5"></script>
 </body>
 </html>

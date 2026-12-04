@@ -4,7 +4,7 @@
 
 (function () {
   window.__ycScriptRan = true;
-  window.__ycBuild = 4;
+  window.__ycBuild = 5;
   const WORDLIST_URL = "yiddish.uspell.dat";   // looked for next to taskpane.html, wherever it is hosted
   const YELLOW = "#FFFF00";
   const TURQUOISE = "#00FFFF";
@@ -18,6 +18,28 @@
 
   const $ = (id) => document.getElementById(id);
   const clean = (s) => s.replace(YiddishChecker.INVISIBLE_RE, "");
+
+  // How a paragraph is cut into word ranges. Range.split(..., trimDelimiters=true)
+  // gives exactly the words. The older getTextRanges() keeps the punctuation that
+  // ends each word inside the range (so a highlight would also cover a hyphen);
+  // it is only used if this Word rejects split().
+  let splitMode = "split";
+  function wordRanges(paragraph) {
+    if (splitMode === "split") return paragraph.getRange("Content").split(DELIMS, false, true, true);
+    return paragraph.getTextRanges(DELIMS, true);
+  }
+  async function runWord(fn) {
+    try {
+      return await Word.run(fn);
+    } catch (e) {
+      const msg = String((e && (e.message || e.code)) || e);
+      if (splitMode === "split" && /split|not supported|not implemented|ApiNotFound|NotImplemented/i.test(msg)) {
+        splitMode = "legacy";
+        return Word.run(fn);
+      }
+      throw e;
+    }
+  }
 
   const state = {
     checker: new YiddishChecker.Checker(),
@@ -177,6 +199,7 @@
     state.listLoaded = n > 0;
     setStatus(n ? "Word list: " + n.toLocaleString() + " words (" + label + ")." : "The word list was empty.");
     setBusy(false);
+    onSelectionChanged();
     if (cache && n) await saveList(text);
   }
 
@@ -227,7 +250,9 @@
     const checker = state.checker;
     let words = 0;
     try {
-      await Word.run(async (ctx) => {
+      await runWord(async (ctx) => {
+        state.results = new Map();
+        words = 0;
         const paras = ctx.document.body.paragraphs;
         paras.load("items");
         await ctx.sync();
@@ -236,7 +261,7 @@
           const end = Math.min(n, b + BATCH);
           const cols = [];
           for (let i = b; i < end; i++) {
-            const rc = paras.items[i].getTextRanges(DELIMS, true);
+            const rc = wordRanges(paras.items[i]);
             rc.load("text");
             cols.push(rc);
           }
@@ -292,7 +317,7 @@
     if (state.busy) return;
     setBusy(true);
     try {
-      await Word.run(async (ctx) => {
+      await runWord(async (ctx) => {
         const paras = ctx.document.body.paragraphs;
         paras.load("items");
         await ctx.sync();
@@ -301,7 +326,7 @@
           const end = Math.min(n, b + BATCH);
           const cols = [];
           for (let i = b; i < end; i++) {
-            const rc = paras.items[i].getTextRanges(DELIMS, true);
+            const rc = wordRanges(paras.items[i]);
             rc.load("text");
             cols.push(rc);
           }
@@ -335,7 +360,7 @@
     const cols = [];
     byP.forEach((list, p) => {
       if (!paras.items[p]) return;
-      const rc = paras.items[p].getTextRanges(DELIMS, true);
+      const rc = wordRanges(paras.items[p]);
       rc.load("text");
       cols.push([rc, list]);
     });
@@ -355,7 +380,7 @@
     const o = rec.occ[rec.next % rec.occ.length];
     rec.next = (rec.next + 1) % rec.occ.length;
     try {
-      await Word.run(async (ctx) => {
+      await runWord(async (ctx) => {
         const res = await withOccurrences(ctx, [o], (r) => r.select());
         if (res.stale) setStatus("The document has changed since the check. Run “Check document” again.");
         else setStatus("Occurrence " + (((rec.next + rec.occ.length - 1) % rec.occ.length) + 1) + " of " + rec.occ.length + ".");
@@ -368,7 +393,7 @@
     setBusy(true);
     try {
       let res, replaced = 0;
-      await Word.run(async (ctx) => {
+      await runWord(async (ctx) => {
         // Find the exact word inside each occurrence's range and replace only that,
         // so nothing around it (spacing, paragraph marks, the other half of a
         // contraction) is touched.
@@ -395,15 +420,54 @@
     setBusy(false);
   }
 
+  function addIgnored(word) {
+    const w = YiddishChecker.nfc(word);
+    if (state.personal.indexOf(w) < 0) state.personal.push(w);
+    lsSet("yc.personal", state.personal);
+    state.checker.setPersonal(state.personal);
+    renderIgnored();
+  }
+
+  function renderIgnored() {
+    $("ignCount").textContent = String(state.personal.length);
+    const box = $("ignList");
+    box.textContent = "";
+    state.personal.slice().sort().forEach((w) => {
+      box.appendChild(el("div", { class: "ign" }, [
+        el("span", { class: "w", dir: "rtl", lang: "yi", text: w }),
+        el("button", { class: "small", "data-act": "unignore", "data-word": w, text: "Remove" }),
+      ]));
+    });
+    if (state.personal.length) {
+      box.appendChild(el("div", { class: "ign" }, [
+        el("button", { class: "small", "data-act": "ign-clear", text: "Remove all" }),
+      ]));
+    }
+  }
+
+  function onIgnoredClick(ev) {
+    const btn = ev.target.closest("button");
+    if (!btn) return;
+    const act = btn.getAttribute("data-act");
+    if (act === "unignore") {
+      const w = btn.getAttribute("data-word");
+      state.personal = state.personal.filter((x) => x !== w);
+    } else if (act === "ign-clear") {
+      state.personal = [];
+    } else return;
+    lsSet("yc.personal", state.personal);
+    state.checker.setPersonal(state.personal);
+    renderIgnored();
+    setStatus("Ignored-words list updated. Run “Check document” again to see the effect.");
+  }
+
   async function ignoreWord(rec) {
     if (state.busy) return;
     setBusy(true);
-    state.personal.push(rec.word);
-    lsSet("yc.personal", state.personal);
-    state.checker.setPersonal(state.personal);
+    addIgnored(rec.word);
     try {
       if (state.settings.highlight) {
-        await Word.run(async (ctx) => {
+        await runWord(async (ctx) => {
           await withOccurrences(ctx, rec.occ, (r) => { r.font.highlightColor = null; });
         });
       }
@@ -412,6 +476,163 @@
     renderResults();
     setStatus("“" + rec.word + "” will be treated as correct from now on.");
     setBusy(false);
+  }
+
+  // ------------------------------------------------- word under the cursor
+  const cur = { word: null, status: null, suggestions: [] };
+  let selTimer = null, selRunning = false, selAgain = false;
+  let curSeq = 0;   // bumped whenever the panel is hidden or re-targeted, so late results are dropped
+
+  function hideCurrent() {
+    curSeq++;
+    cur.word = null;
+    $("current").style.display = "none";
+  }
+
+  function renderCurrent() {
+    $("current").style.display = "block";
+    $("curWord").textContent = cur.word;
+    const b = $("curBadge");
+    b.className = "badge " + cur.status;
+    b.textContent = cur.status === "unknown" ? "not in list" : "points differ";
+    const box = $("curSuggs");
+    box.textContent = "";
+    if (!cur.suggestions.length) { box.appendChild(el("small", { text: "No suggestions." })); return; }
+    box.appendChild(el("small", { text: "Replace with:" }));
+    cur.suggestions.forEach((sg) => {
+      box.appendChild(el("button", { class: "small w", dir: "rtl", lang: "yi", "data-act": "cur-replace", "data-with": sg, text: sg }));
+    });
+  }
+
+  /**
+   * Inside a Word.run: find the word at the cursor (or the word that is selected).
+   * Returns { piece, token } where token is the Word range of the word, or null.
+   */
+  async function locateWordAtSelection(ctx) {
+    const sel = ctx.document.getSelection();
+    const para = sel.paragraphs.getFirst();
+    const toCursor = para.getRange("Start").expandTo(sel.getRange("Start"));
+    const toks = wordRanges(para);
+    sel.load("text");
+    para.load("text");
+    toCursor.load("text");
+    toks.load("text");
+    await ctx.sync();
+
+    const selText = sel.text || "";
+    if (selText.length > 60 || /[\r\n]/.test(selText)) return null;
+    const collapsed = selText.length === 0;
+    const ptext = clean(para.text);
+    const offset = clean(toCursor.text).length;
+    const piece = state.checker.checkText(ptext).find((p) =>
+      collapsed ? (offset >= p.start && offset <= p.end) : (offset >= p.start && offset < p.end));
+    if (!piece || piece.clitic) return null;
+
+    // The word range that contains the piece (tokens appear in paragraph order).
+    let pos = 0, token = null;
+    for (const t of toks.items) {
+      const ct = clean(t.text);
+      if (!ct) continue;
+      const idx = ptext.indexOf(ct, pos);
+      if (idx < 0) continue;
+      pos = idx + ct.length;
+      if (piece.start >= idx && piece.end <= idx + ct.length) { token = t; break; }
+    }
+    return { piece, token };
+  }
+
+  function onSelectionChanged() {
+    if (selTimer) clearTimeout(selTimer);
+    selTimer = setTimeout(refreshCurrentWord, 350);
+  }
+
+  async function refreshCurrentWord() {
+    if (!state.listLoaded || state.busy) return;
+    if (selRunning) { selAgain = true; return; }
+    selRunning = true;
+    try {
+      const loc = await runWord(async (ctx) => {
+        const l = await locateWordAtSelection(ctx);
+        return l ? { text: l.piece.text, status: l.piece.status } : null;
+      });
+      if (!loc || loc.status === "ok") { hideCurrent(); }
+      else {
+        const word = YiddishChecker.nfc(loc.text);
+        if (word !== cur.word) {
+          const seq = ++curSeq;
+          cur.word = word;
+          cur.status = loc.status;
+          cur.suggestions = [];
+          $("current").style.display = "block";
+          $("curWord").textContent = word;
+          $("curSuggs").textContent = "Looking up suggestions…";
+          await tick();
+          const sugg = state.checker.suggest(word, 6);
+          if (seq !== curSeq) return;   // the word was ignored or the cursor moved meanwhile
+          cur.suggestions = sugg;
+        }
+        cur.status = loc.status;
+        renderCurrent();
+      }
+    } catch (e) {
+      hideCurrent();
+    } finally {
+      selRunning = false;
+      if (selAgain) { selAgain = false; onSelectionChanged(); }
+    }
+  }
+
+  async function replaceHere(replacement) {
+    if (state.busy || !cur.word) return;
+    const want = cur.word;
+    let done = false;
+    try {
+      await runWord(async (ctx) => {
+        const loc = await locateWordAtSelection(ctx);
+        if (!loc || !loc.token || YiddishChecker.nfc(loc.piece.text) !== want) return;
+        const h = loc.token.search(loc.piece.text, { matchCase: true });
+        h.load("text");
+        await ctx.sync();
+        const hit = h.items.find((x) => clean(x.text) === loc.piece.text);
+        if (!hit) return;
+        const r = hit.insertText(replacement, "Replace");
+        r.font.highlightColor = null;
+        await ctx.sync();
+        done = true;
+      });
+      setStatus(done ? "Replaced. Run “Check document” again to refresh the list." : "The cursor has moved. Click the word again.");
+    } catch (e) { reportError(e); }
+  }
+
+  async function ignoreHere() {
+    if (!cur.word) return;
+    const w = cur.word;
+    const rec = state.results.get(w);
+    if (rec) { await ignoreWord(rec); hideCurrent(); return; }
+    addIgnored(w);
+    try {
+      if (state.settings.highlight) {
+        await runWord(async (ctx) => {
+          const loc = await locateWordAtSelection(ctx);
+          if (!loc || !loc.token) return;
+          const h = loc.token.search(loc.piece.text, { matchCase: true });
+          h.load("text");
+          await ctx.sync();
+          const hit = h.items.find((x) => clean(x.text) === loc.piece.text);
+          if (hit) { hit.font.highlightColor = null; await ctx.sync(); }
+        });
+      }
+    } catch (e) { /* the word is ignored either way */ }
+    hideCurrent();
+    setStatus("“" + w + "” will be treated as correct from now on. Other highlights of it clear on the next check.");
+  }
+
+  function onCurrentClick(ev) {
+    const btn = ev.target.closest("button");
+    if (!btn) return;
+    const act = btn.getAttribute("data-act");
+    if (act === "cur-replace") replaceHere(btn.getAttribute("data-with"));
+    else if (act === "cur-ignore") ignoreHere();
   }
 
   function reportError(e) {
@@ -466,6 +687,18 @@
     ["optHighlight", "optIgnorePoints", "optFold", "optClitics"].forEach((id) =>
       $(id).addEventListener("change", readSettingsFromUI));
     $("results").addEventListener("click", onResultsClick);
+    $("current").addEventListener("click", onCurrentClick);
+    $("ignList").addEventListener("click", onIgnoredClick);
+    $("btnIgn").addEventListener("click", () => {
+      const box = $("ignList");
+      const show = box.style.display !== "block";
+      box.style.display = show ? "block" : "none";
+      $("btnIgn").textContent = show ? "Hide" : "Show";
+    });
+    renderIgnored();
+    try {
+      Office.context.document.addHandlerAsync(Office.EventType.DocumentSelectionChanged, onSelectionChanged);
+    } catch (e) { /* clicking words to see suggestions won't work, the rest still does */ }
 
     setBusy(true);
     loadWordList();
