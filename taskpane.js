@@ -4,7 +4,7 @@
 
 (function () {
   window.__ycScriptRan = true;
-  window.__ycBuild = 11;
+  window.__ycBuild = 12;
   const WORDLIST_URL = "yiddish.uspell.dat";   // looked for next to taskpane.html, wherever it is hosted
   // Word reports null for "no highlight", "" for "mixed colours within the range" and a
   // colour otherwise. Text typed after a highlighted fragment of a word is usually not
@@ -363,6 +363,7 @@
     }
   }
 
+  let lastCheckOk = false;
   // `fromAuto` must be exactly true (this function is also a click handler, which passes an event).
   async function checkDocument(fromAuto) {
     if (state.busy || !state.listLoaded) return;
@@ -376,6 +377,7 @@
     const checker = state.checker;
     let words = 0;
     let newSnap = null;
+    lastCheckOk = false;
     const stats = { legacy: 0, skipped: 0, lastError: "" };
     try {
       await runWord(async (ctx) => {
@@ -428,6 +430,7 @@
         newSnap = texts;
       });
       state.snap = newSnap;
+      lastCheckOk = true;
       setStatus((quiet ? "Checked automatically: " : "Checked ") + words.toLocaleString() + " words." + summarizeStats(stats));
       renderResults();
     } catch (e) {
@@ -986,6 +989,43 @@
     setStatus("Office.js did not load, so the add-in can't start. Check your internet connection and reopen the pane.");
     return;
   }
+  // ---- ribbon command "Check now" -------------------------------------------------
+  // With a shared runtime this runs in the same page as the pane (open or not), so it
+  // uses the same word list, settings and ignore lists, and the pane stays as it is.
+  async function checkNowCommand(event) {
+    let showPane = false;
+    try {
+      const t0 = Date.now();
+      while ((!state.listLoaded || state.busy) && Date.now() - t0 < 20000) {
+        await new Promise((r) => setTimeout(r, 200));
+      }
+      if (!state.listLoaded || state.busy) showPane = true;     // word list not ready: let the pane explain
+      else {
+        await checkDocument(true);
+        // Nothing visible happens without highlights, and a failure needs its message shown.
+        if (!lastCheckOk || !state.settings.highlight) showPane = true;
+      }
+    } catch (e) {
+      showPane = true;
+    }
+    if (showPane) {
+      try { await Office.addin.showAsTaskpane(); } catch (e) { /* the pane could not be shown */ }
+    }
+    event.completed();
+  }
+
+  let actionsRegistered = false;
+  function registerActions() {
+    if (actionsRegistered) return;
+    try {
+      if (Office.actions && Office.actions.associate) {
+        Office.actions.associate("checkNow", checkNowCommand);
+        actionsRegistered = true;
+      }
+    } catch (e) { /* no shared runtime: the ribbon button just won't be available */ }
+  }
+  registerActions();
+
   let started = false;
   setTimeout(() => {
     if (!started) setStatus("Still waiting for Office to start the add-in… If this stays, close and reopen the pane.");
@@ -993,6 +1033,7 @@
   Office.onReady((info) => {
     started = true;
     window.__ycStarted = true;
+    registerActions();
     if (info.host === Office.HostType.Word) init();
     else { $("app").style.display = "none"; $("unsupported").style.display = "block"; }
   });
