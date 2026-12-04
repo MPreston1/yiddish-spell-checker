@@ -4,7 +4,7 @@
 
 (function () {
   window.__ycScriptRan = true;
-  window.__ycBuild = 12;
+  window.__ycBuild = 13;
   const WORDLIST_URL = "yiddish.uspell.dat";   // looked for next to taskpane.html, wherever it is hosted
   // Word reports null for "no highlight", "" for "mixed colours within the range" and a
   // colour otherwise. Text typed after a highlighted fragment of a word is usually not
@@ -221,6 +221,9 @@
     setBusy(false);
     onSelectionChanged();
     requestFullAuto(300);
+    // With automatic checking off, still list what is in the document when the pane opens,
+    // without touching the document (so hits from "Check now" show up).
+    if (!state.settings.auto && !commandMode) setTimeout(() => checkDocument(true, true), 300);
     if (cache && n) await saveList(text);
   }
 
@@ -365,15 +368,17 @@
 
   let lastCheckOk = false;
   // `fromAuto` must be exactly true (this function is also a click handler, which passes an event).
-  async function checkDocument(fromAuto) {
+  // `readOnly` fills the results list without changing anything in the document.
+  async function checkDocument(fromAuto, readOnly) {
     if (state.busy || !state.listLoaded) return;
     const quiet = fromAuto === true;
+    readOnly = readOnly === true;
     setBusy(true);
     if (!quiet) {
       $("results").textContent = "";
       $("summary").textContent = "";
     }
-    const highlight = state.settings.highlight;
+    const highlight = state.settings.highlight && !readOnly;
     const checker = state.checker;
     let words = 0;
     let newSnap = null;
@@ -431,7 +436,7 @@
       });
       state.snap = newSnap;
       lastCheckOk = true;
-      setStatus((quiet ? "Checked automatically: " : "Checked ") + words.toLocaleString() + " words." + summarizeStats(stats));
+      setStatus((readOnly ? "Read the document (highlights unchanged): " : quiet ? "Checked automatically: " : "Checked ") + words.toLocaleString() + " words." + summarizeStats(stats));
       renderResults();
     } catch (e) {
       reportError(e);
@@ -445,11 +450,12 @@
   // shortly after you stop moving or typing. Only paragraphs whose text changed are
   // re-checked; if paragraphs were added or removed, the whole document is re-checked.
   let autoTimer = null;
+  let commandMode = false;   // true in the hidden page that runs the ribbon command
   const AUTO_DELAY = 1500;
 
   function cancelAuto() { if (autoTimer) { clearTimeout(autoTimer); autoTimer = null; } }
   function scheduleAuto(ms) {
-    if (!state.settings.auto || !state.listLoaded) return;
+    if (commandMode || !state.settings.auto || !state.listLoaded) return;
     cancelAuto();
     autoTimer = setTimeout(runAuto, ms == null ? AUTO_DELAY : ms);
   }
@@ -461,7 +467,7 @@
 
   async function runAuto() {
     autoTimer = null;
-    if (!state.settings.auto || !state.listLoaded) return;
+    if (commandMode || !state.settings.auto || !state.listLoaded) return;
     if (state.busy) { scheduleAuto(1000); return; }
     if (!state.snap) { await checkDocument(true); return; }
     setBusy(true);
@@ -993,6 +999,8 @@
   // With a shared runtime this runs in the same page as the pane (open or not), so it
   // uses the same word list, settings and ignore lists, and the pane stays as it is.
   async function checkNowCommand(event) {
+    commandMode = true;       // this page only runs the command: no automatic checks of its own
+    cancelAuto();
     let showPane = false;
     try {
       const t0 = Date.now();
@@ -1001,9 +1009,11 @@
       }
       if (!state.listLoaded || state.busy) showPane = true;     // word list not ready: let the pane explain
       else {
+        // "Check now" always highlights, even if the pane's highlight setting is off (this
+        // page's copy of the setting is not saved), because otherwise nothing would show.
+        state.settings.highlight = true;
         await checkDocument(true);
-        // Nothing visible happens without highlights, and a failure needs its message shown.
-        if (!lastCheckOk || !state.settings.highlight) showPane = true;
+        if (!lastCheckOk) showPane = true;
       }
     } catch (e) {
       showPane = true;

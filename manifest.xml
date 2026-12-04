@@ -7,7 +7,7 @@
   xsi:type="TaskPaneApp">
 
   <Id>85838523-88a3-4318-ba7e-872f7c4c90e8</Id>
-  <Version>1.1.0.0</Version>
+  <Version>1.2.0.0</Version>
   <ProviderName>Max</ProviderName>
   <DefaultLocale>en-US</DefaultLocale>
   <DisplayName DefaultValue="Yiddish Checker"/>
@@ -30,6 +30,7 @@
     <Hosts>
       <Host xsi:type="Document">
         <DesktopFormFactor>
+          <FunctionFile resid="Taskpane.Url"/>
           <ExtensionPoint xsi:type="PrimaryCommandSurface">
             <OfficeTab id="TabHome">
               <Group id="YiddishGroup">
@@ -55,6 +56,21 @@
                     <SourceLocation resid="Taskpane.Url"/>
                   </Action>
                 </Control>
+                <Control xsi:type="Button" id="YiddishCheckNowButton">
+                  <Label resid="CheckNowLabel"/>
+                  <Supertip>
+                    <Title resid="CheckNowLabel"/>
+                    <Description resid="CheckNowDescription"/>
+                  </Supertip>
+                  <Icon>
+                    <bt:Image size="16" resid="Icon.16x16"/>
+                    <bt:Image size="32" resid="Icon.32x32"/>
+                    <bt:Image size="80" resid="Icon.80x80"/>
+                  </Icon>
+                  <Action xsi:type="ExecuteFunction">
+                    <FunctionName>checkNow</FunctionName>
+                  </Action>
+                </Control>
               </Group>
             </OfficeTab>
           </ExtensionPoint>
@@ -73,89 +89,12 @@
       <bt:ShortStrings>
         <bt:String id="GroupLabel" DefaultValue="Yiddish"/>
         <bt:String id="ButtonLabel" DefaultValue="Yiddish Checker"/>
+        <bt:String id="CheckNowLabel" DefaultValue="Check now"/>
       </bt:ShortStrings>
       <bt:LongStrings>
         <bt:String id="ButtonDescription" DefaultValue="Check the document against a Yiddish word list."/>
+        <bt:String id="CheckNowDescription" DefaultValue="Check the document now, without opening the side pane."/>
       </bt:LongStrings>
     </Resources>
-
-    <VersionOverrides xmlns="http://schemas.microsoft.com/office/taskpaneappversionoverrides/1.1" xsi:type="VersionOverridesV1_1">
-      <Requirements>
-        <bt:Sets DefaultMinVersion="1.1">
-          <bt:Set Name="SharedRuntime"/>
-        </bt:Sets>
-      </Requirements>
-      <Hosts>
-        <Host xsi:type="Document">
-          <Runtimes>
-            <Runtime resid="Taskpane.Url" lifetime="long"/>
-          </Runtimes>
-          <DesktopFormFactor>
-            <FunctionFile resid="Taskpane.Url"/>
-            <ExtensionPoint xsi:type="PrimaryCommandSurface">
-              <OfficeTab id="TabHome">
-                <Group id="YiddishGroup">
-                  <Label resid="GroupLabel"/>
-                  <Icon>
-                    <bt:Image size="16" resid="Icon.16x16"/>
-                    <bt:Image size="32" resid="Icon.32x32"/>
-                    <bt:Image size="80" resid="Icon.80x80"/>
-                  </Icon>
-                  <Control xsi:type="Button" id="YiddishTaskpaneButton">
-                    <Label resid="ButtonLabel"/>
-                    <Supertip>
-                      <Title resid="ButtonLabel"/>
-                      <Description resid="ButtonDescription"/>
-                    </Supertip>
-                    <Icon>
-                      <bt:Image size="16" resid="Icon.16x16"/>
-                      <bt:Image size="32" resid="Icon.32x32"/>
-                      <bt:Image size="80" resid="Icon.80x80"/>
-                    </Icon>
-                    <Action xsi:type="ShowTaskpane">
-                      <SourceLocation resid="Taskpane.Url"/>
-                    </Action>
-                  </Control>
-                  <Control xsi:type="Button" id="YiddishCheckNowButton">
-                    <Label resid="CheckNowLabel"/>
-                    <Supertip>
-                      <Title resid="CheckNowLabel"/>
-                      <Description resid="CheckNowDescription"/>
-                    </Supertip>
-                    <Icon>
-                      <bt:Image size="16" resid="Icon.16x16"/>
-                      <bt:Image size="32" resid="Icon.32x32"/>
-                      <bt:Image size="80" resid="Icon.80x80"/>
-                    </Icon>
-                    <Action xsi:type="ExecuteFunction">
-                      <FunctionName>checkNow</FunctionName>
-                    </Action>
-                  </Control>
-                </Group>
-              </OfficeTab>
-            </ExtensionPoint>
-          </DesktopFormFactor>
-        </Host>
-      </Hosts>
-      <Resources>
-        <bt:Images>
-          <bt:Image id="Icon.16x16" DefaultValue="https://mpreston1.github.io/yiddish-spell-checker/icon-16.png"/>
-          <bt:Image id="Icon.32x32" DefaultValue="https://mpreston1.github.io/yiddish-spell-checker/icon-32.png"/>
-          <bt:Image id="Icon.80x80" DefaultValue="https://mpreston1.github.io/yiddish-spell-checker/icon-80.png"/>
-        </bt:Images>
-        <bt:Urls>
-          <bt:Url id="Taskpane.Url" DefaultValue="https://mpreston1.github.io/yiddish-spell-checker/taskpane.html"/>
-        </bt:Urls>
-        <bt:ShortStrings>
-          <bt:String id="GroupLabel" DefaultValue="Yiddish"/>
-          <bt:String id="ButtonLabel" DefaultValue="Yiddish Checker"/>
-          <bt:String id="CheckNowLabel" DefaultValue="Check now"/>
-        </bt:ShortStrings>
-        <bt:LongStrings>
-          <bt:String id="ButtonDescription" DefaultValue="Check the document against a Yiddish word list."/>
-          <bt:String id="CheckNowDescription" DefaultValue="Check the document now, without opening the side pane."/>
-        </bt:LongStrings>
-      </Resources>
-    </VersionOverrides>
   </VersionOverrides>
 </OfficeApp>
