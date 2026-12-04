@@ -4,7 +4,7 @@
 
 (function () {
   window.__ycScriptRan = true;
-  window.__ycBuild = 5;
+  window.__ycBuild = 6;
   const WORDLIST_URL = "yiddish.uspell.dat";   // looked for next to taskpane.html, wherever it is hosted
   const YELLOW = "#FFFF00";
   const TURQUOISE = "#00FFFF";
@@ -240,6 +240,53 @@
   }
 
   // ------------------------------------------------------------ document ops
+  const HEBREW_RE = /[\u05D0-\u05EA\u05F0-\u05F2\uFB1D-\uFB4F]/;
+
+  /**
+   * Word ranges for paragraphs from..to-1 of the body, as a Map: paragraph index -> range items.
+   * Paragraphs with no Hebrew-script text are skipped. If Word fails on the batch, the
+   * paragraphs are retried one by one (then with the older getTextRanges), and any
+   * paragraph Word still can't process is skipped and counted instead of stopping the run.
+   */
+  async function rangesForBatch(ctx, paras, from, to, stats) {
+    const out = new Map();
+    for (let i = from; i < to; i++) paras.items[i].load("text");
+    await ctx.sync();
+    const ids = [];
+    for (let i = from; i < to; i++) if (HEBREW_RE.test(paras.items[i].text)) ids.push(i);
+    if (!ids.length) return out;
+
+    const attempt = async (list, make) => {
+      const cols = list.map((i) => { const rc = make(paras.items[i]); rc.load("text"); return [i, rc]; });
+      await ctx.sync();
+      cols.forEach(([i, rc]) => out.set(i, rc.items));
+    };
+    try {
+      await attempt(ids, wordRanges);
+      return out;
+    } catch (e) {
+      stats.lastError = describeError(e);
+    }
+    let legacyOnly = 0;
+    for (const i of ids) {
+      try { await attempt([i], wordRanges); continue; } catch (e) { stats.lastError = describeError(e); }
+      try {
+        await attempt([i], (para) => para.getTextRanges(DELIMS, true));
+        stats.legacy++; legacyOnly++;
+      } catch (e) { stats.skipped++; stats.lastError = describeError(e); }
+    }
+    // If split() failed everywhere but the older method worked, stop trying split().
+    if (legacyOnly === ids.length && splitMode === "split") splitMode = "legacy";
+    return out;
+  }
+
+  function summarizeStats(stats) {
+    let msg = "";
+    if (stats.skipped) msg += " " + stats.skipped + " paragraph" + (stats.skipped === 1 ? "" : "s") + " could not be processed by Word and " + (stats.skipped === 1 ? "was" : "were") + " skipped (" + stats.lastError + ").";
+    if (stats.legacy) msg += " " + stats.legacy + " paragraph" + (stats.legacy === 1 ? "" : "s") + " used the older word splitting, so a highlight there may include the punctuation after a word.";
+    return msg;
+  }
+
   async function checkDocument() {
     if (state.busy || !state.listLoaded) return;
     setBusy(true);
@@ -249,28 +296,23 @@
     const highlight = state.settings.highlight;
     const checker = state.checker;
     let words = 0;
+    const stats = { legacy: 0, skipped: 0, lastError: "" };
     try {
       await runWord(async (ctx) => {
         state.results = new Map();
         words = 0;
+        stats.legacy = 0; stats.skipped = 0; stats.lastError = "";
         const paras = ctx.document.body.paragraphs;
         paras.load("items");
         await ctx.sync();
         const n = paras.items.length;
         for (let b = 0; b < n; b += BATCH) {
           const end = Math.min(n, b + BATCH);
-          const cols = [];
-          for (let i = b; i < end; i++) {
-            const rc = wordRanges(paras.items[i]);
-            rc.load("text");
-            cols.push(rc);
-          }
-          await ctx.sync();
+          const ranges = await rangesForBatch(ctx, paras, b, end, stats);
 
           // Classify every range; remember which ones need a highlight change.
           const todo = [];
-          for (let i = b; i < end; i++) {
-            const items = cols[i - b].items;
+          for (const [i, items] of ranges) {
             for (let j = 0; j < items.length; j++) {
               const r = items[j];
               const text = clean(r.text);
@@ -305,7 +347,7 @@
           await tick();
         }
       });
-      setStatus("Checked " + words.toLocaleString() + " words.");
+      setStatus("Checked " + words.toLocaleString() + " words." + summarizeStats(stats));
       renderResults();
     } catch (e) {
       reportError(e);
@@ -316,34 +358,32 @@
   async function clearHighlights() {
     if (state.busy) return;
     setBusy(true);
+    const stats = { legacy: 0, skipped: 0, lastError: "" };
     try {
       await runWord(async (ctx) => {
+        stats.legacy = 0; stats.skipped = 0; stats.lastError = "";
         const paras = ctx.document.body.paragraphs;
         paras.load("items");
         await ctx.sync();
         const n = paras.items.length;
         for (let b = 0; b < n; b += BATCH) {
           const end = Math.min(n, b + BATCH);
-          const cols = [];
-          for (let i = b; i < end; i++) {
-            const rc = wordRanges(paras.items[i]);
-            rc.load("text");
-            cols.push(rc);
-          }
-          await ctx.sync();
+          const ranges = await rangesForBatch(ctx, paras, b, end, stats);
           const all = [];
-          cols.forEach((rc) => rc.items.forEach((r) => { r.font.load("highlightColor"); all.push(r); }));
-          await ctx.sync();
-          for (const r of all) {
-            const cur = (r.font.highlightColor || "").toUpperCase();
-            if (cur === YELLOW || cur === TURQUOISE) r.font.highlightColor = null;
+          for (const items of ranges.values()) items.forEach((r) => { r.font.load("highlightColor"); all.push(r); });
+          if (all.length) {
+            await ctx.sync();
+            for (const r of all) {
+              const cur = (r.font.highlightColor || "").toUpperCase();
+              if (cur === YELLOW || cur === TURQUOISE) r.font.highlightColor = null;
+            }
+            await ctx.sync();
           }
-          await ctx.sync();
           setStatus("Clearing… " + end + " of " + n + " paragraphs");
           await tick();
         }
       });
-      setStatus("Highlights cleared.");
+      setStatus("Highlights cleared." + summarizeStats(stats));
     } catch (e) {
       reportError(e);
     }
@@ -635,9 +675,17 @@
     else if (act === "cur-ignore") ignoreHere();
   }
 
+  function describeError(e) {
+    let msg = (e && (e.message || e.code)) ? String(e.message || e.code) : String(e);
+    const d = e && e.debugInfo;
+    if (d && d.errorLocation) msg += " in " + d.errorLocation;
+    else if (e && e.code && e.message && String(e.message) !== String(e.code)) msg = e.code + ": " + msg;
+    return msg;
+  }
+
   function reportError(e) {
     console.error(e);
-    setStatus("Error: " + (e && e.message ? e.message : e));
+    setStatus("Error: " + describeError(e));
   }
 
   // ----------------------------------------------------------------- events
