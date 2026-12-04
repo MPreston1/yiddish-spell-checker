@@ -4,7 +4,7 @@
 
 (function () {
   window.__ycScriptRan = true;
-  window.__ycBuild = 7;
+  window.__ycBuild = 8;
   const WORDLIST_URL = "yiddish.uspell.dat";   // looked for next to taskpane.html, wherever it is hosted
   const YELLOW = "#FFFF00";
   const TURQUOISE = "#00FFFF";
@@ -44,7 +44,8 @@
   const state = {
     checker: new YiddishChecker.Checker(),
     settings: { highlight: true, ignorePoints: false, fold: false, clitics: "ס,מ" },
-    personal: [],
+    personal: [],         // ignored in every document (this computer)
+    docIgnored: [],       // ignored in this document only (stored inside the document)
     results: new Map(),   // word -> { word, status, occ: [{p,t,token}], next: 0, suggestions: null }
     busy: false,
     listLoaded: false,
@@ -119,7 +120,7 @@
     c.ignorePoints = state.settings.ignorePoints;
     c.setClitics(state.settings.clitics.split(","));
     c.setFold(state.settings.fold);
-    c.setPersonal(state.personal);
+    c.setPersonal(allIgnored());
   }
 
   function readSettingsFromUI() {
@@ -170,7 +171,8 @@
           el("span", { class: "acts" }, [
             el("button", { class: "small", "data-act": "go", title: "Select the next occurrence in the document", text: "Find" }),
             el("button", { class: "small", "data-act": "sugg", title: "Show suggestions", text: "Suggest" }),
-            el("button", { class: "small", "data-act": "ignore", title: "Treat this word as correct from now on", text: "Ignore" }),
+            el("button", { class: "small", "data-act": "ignore-doc", title: "Treat this word as correct in this document only", text: "Ignore in doc" }),
+            el("button", { class: "small", "data-act": "ignore", title: "Treat this word as correct in every document, from now on", text: "Ignore always" }),
           ]),
         ]),
         el("div", { class: "suggs", "data-for": rec.word }),
@@ -503,51 +505,86 @@
     setBusy(false);
   }
 
-  function addIgnored(word) {
-    const w = YiddishChecker.nfc(word);
-    if (state.personal.indexOf(w) < 0) state.personal.push(w);
-    lsSet("yc.personal", state.personal);
-    state.checker.setPersonal(state.personal);
+  // The "everywhere" list lives in this add-in's browser storage; the "this document"
+  // list lives in the document's own add-in settings and is saved with the file.
+  function allIgnored() { return state.personal.concat(state.docIgnored); }
+
+  function docSettings() {
+    try { return Office.context.document.settings; } catch (e) { return null; }
+  }
+  function loadDocIgnored() {
+    const st = docSettings();
+    if (!st) return [];
+    try {
+      let v = st.get("yc.ignored");
+      if (typeof v === "string") v = JSON.parse(v);
+      if (Array.isArray(v)) return v.map((x) => YiddishChecker.nfc(String(x)));
+    } catch (e) { /* treat as empty */ }
+    return [];
+  }
+  function saveDocIgnored() {
+    const st = docSettings();
+    if (!st) return;
+    try {
+      if (state.docIgnored.length) st.set("yc.ignored", state.docIgnored);
+      else st.remove("yc.ignored");
+      st.saveAsync(() => { /* saved with the document */ });
+    } catch (e) { /* the list still works until the pane is closed */ }
+  }
+  function persistIgnored(scope) {
+    if (scope === "doc") saveDocIgnored(); else lsSet("yc.personal", state.personal);
+    state.checker.setPersonal(allIgnored());
     renderIgnored();
   }
 
+  function addIgnored(word, scope) {
+    const w = YiddishChecker.nfc(word);
+    const list = scope === "doc" ? state.docIgnored : state.personal;
+    if (list.indexOf(w) < 0) list.push(w);
+    persistIgnored(scope);
+  }
+
   function renderIgnored() {
-    $("ignCount").textContent = String(state.personal.length);
+    $("ignCount").textContent = state.docIgnored.length + " in this document, " + state.personal.length + " everywhere";
     const box = $("ignList");
     box.textContent = "";
-    state.personal.slice().sort().forEach((w) => {
+    [["doc", "This document", state.docIgnored], ["all", "Everywhere", state.personal]].forEach(([scope, title, list]) => {
+      box.appendChild(el("div", { class: "hint", text: title + ":" }));
+      if (!list.length) { box.appendChild(el("div", { class: "hint", text: "(none)" })); return; }
+      list.slice().sort().forEach((w) => {
+        box.appendChild(el("div", { class: "ign" }, [
+          el("span", { class: "w", dir: "rtl", lang: "yi", text: w }),
+          el("button", { class: "small", "data-act": "unignore", "data-scope": scope, "data-word": w, text: "Remove" }),
+        ]));
+      });
       box.appendChild(el("div", { class: "ign" }, [
-        el("span", { class: "w", dir: "rtl", lang: "yi", text: w }),
-        el("button", { class: "small", "data-act": "unignore", "data-word": w, text: "Remove" }),
+        el("button", { class: "small", "data-act": "ign-clear", "data-scope": scope, text: "Remove all" }),
       ]));
     });
-    if (state.personal.length) {
-      box.appendChild(el("div", { class: "ign" }, [
-        el("button", { class: "small", "data-act": "ign-clear", text: "Remove all" }),
-      ]));
-    }
   }
 
   function onIgnoredClick(ev) {
     const btn = ev.target.closest("button");
     if (!btn) return;
     const act = btn.getAttribute("data-act");
+    const scope = btn.getAttribute("data-scope") === "doc" ? "doc" : "all";
     if (act === "unignore") {
       const w = btn.getAttribute("data-word");
-      state.personal = state.personal.filter((x) => x !== w);
+      if (scope === "doc") state.docIgnored = state.docIgnored.filter((x) => x !== w);
+      else state.personal = state.personal.filter((x) => x !== w);
     } else if (act === "ign-clear") {
-      state.personal = [];
+      if (scope === "doc") state.docIgnored = []; else state.personal = [];
     } else return;
-    lsSet("yc.personal", state.personal);
-    state.checker.setPersonal(state.personal);
-    renderIgnored();
+    persistIgnored(scope);
     setStatus("Ignored-words list updated. Run “Check document” again to see the effect.");
   }
 
-  async function ignoreWord(rec) {
+  const scopeNote = (scope) => scope === "doc" ? "in this document" : "in every document, from now on";
+
+  async function ignoreWord(rec, scope) {
     if (state.busy) return;
     setBusy(true);
-    addIgnored(rec.word);
+    addIgnored(rec.word, scope);
     try {
       if (state.settings.highlight) {
         await runWord(async (ctx) => {
@@ -557,7 +594,7 @@
     } catch (e) { reportError(e); }
     state.results.delete(rec.word);
     renderResults();
-    setStatus("“" + rec.word + "” will be treated as correct from now on.");
+    setStatus("“" + rec.word + "” will be treated as correct " + scopeNote(scope) + ".");
     setBusy(false);
   }
 
@@ -680,12 +717,12 @@
     } catch (e) { reportError(e); }
   }
 
-  async function ignoreHere() {
+  async function ignoreHere(scope) {
     if (!cur.word) return;
     const w = cur.word;
     const rec = state.results.get(w);
-    if (rec) { await ignoreWord(rec); hideCurrent(); return; }
-    addIgnored(w);
+    if (rec) { await ignoreWord(rec, scope); hideCurrent(); return; }
+    addIgnored(w, scope);
     try {
       if (state.settings.highlight) {
         await runWord(async (ctx) => {
@@ -700,7 +737,7 @@
       }
     } catch (e) { /* the word is ignored either way */ }
     hideCurrent();
-    setStatus("“" + w + "” will be treated as correct from now on. Other highlights of it clear on the next check.");
+    setStatus("“" + w + "” will be treated as correct " + scopeNote(scope) + ". Other highlights of it clear on the next check.");
   }
 
   function onCurrentClick(ev) {
@@ -708,7 +745,8 @@
     if (!btn) return;
     const act = btn.getAttribute("data-act");
     if (act === "cur-replace") replaceHere(btn.getAttribute("data-with"));
-    else if (act === "cur-ignore") ignoreHere();
+    else if (act === "cur-ignore") ignoreHere("all");
+    else if (act === "cur-ignore-doc") ignoreHere("doc");
   }
 
   function describeError(e) {
@@ -733,7 +771,8 @@
     if (!rec) return;
     const act = btn.getAttribute("data-act");
     if (act === "go") await goToNext(rec);
-    else if (act === "ignore") await ignoreWord(rec);
+    else if (act === "ignore") await ignoreWord(rec, "all");
+    else if (act === "ignore-doc") await ignoreWord(rec, "doc");
     else if (act === "replace") await replaceAll(rec, btn.getAttribute("data-with"));
     else if (act === "sugg") {
       if (!rec.suggestions) {
@@ -753,6 +792,7 @@
     }
     state.settings = Object.assign(state.settings, lsGet("yc.settings", {}));
     state.personal = lsGet("yc.personal", []);
+    state.docIgnored = loadDocIgnored();
     writeSettingsToUI();
     applySettingsToChecker();
 
