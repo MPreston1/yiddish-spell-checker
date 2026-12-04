@@ -4,7 +4,7 @@
 
 (function () {
   window.__ycScriptRan = true;
-  window.__ycBuild = 6;
+  window.__ycBuild = 7;
   const WORDLIST_URL = "yiddish.uspell.dat";   // looked for next to taskpane.html, wherever it is hosted
   const YELLOW = "#FFFF00";
   const TURQUOISE = "#00FFFF";
@@ -249,11 +249,16 @@
    * paragraph Word still can't process is skipped and counted instead of stopping the run.
    */
   async function rangesForBatch(ctx, paras, from, to, stats) {
-    const out = new Map();
     for (let i = from; i < to; i++) paras.items[i].load("text");
     await ctx.sync();
     const ids = [];
     for (let i = from; i < to; i++) if (HEBREW_RE.test(paras.items[i].text)) ids.push(i);
+    return rangesForList(ctx, paras, ids, stats);
+  }
+
+  /** Same, for an explicit list of paragraph indices whose text is already loaded. */
+  async function rangesForList(ctx, paras, ids, stats) {
+    const out = new Map();
     if (!ids.length) return out;
 
     const attempt = async (list, make) => {
@@ -302,17 +307,55 @@
         state.results = new Map();
         words = 0;
         stats.legacy = 0; stats.skipped = 0; stats.lastError = "";
-        const paras = ctx.document.body.paragraphs;
-        paras.load("items");
-        await ctx.sync();
+        // Phase 1 (cheap): read every paragraph's text, and its overall highlight
+        // colour, in a single round trip, and check the words in JavaScript.
+        // null = no highlight anywhere in the paragraph, "" = mixed colours.
+        let paras = ctx.document.body.paragraphs;
+        let haveHl = true;
+        try {
+          paras.load("text,font/highlightColor");
+          await ctx.sync();
+        } catch (e) {
+          haveHl = false;
+          paras = ctx.document.body.paragraphs;
+          paras.load("text");
+          await ctx.sync();
+        }
         const n = paras.items.length;
-        for (let b = 0; b < n; b += BATCH) {
-          const end = Math.min(n, b + BATCH);
-          const ranges = await rangesForBatch(ctx, paras, b, end, stats);
+        const plan = [];   // paragraphs that need Word ranges: [index, hasBad, staleHighlightPossible]
+        for (let i = 0; i < n; i++) {
+          const ptext = clean(paras.items[i].text);
+          if (!HEBREW_RE.test(ptext)) continue;
+          const pieces = checker.checkText(ptext);
+          let hasBad = false;
+          for (const p of pieces) {
+            words++;
+            if (!p.clitic && p.status !== "ok") hasBad = true;
+          }
+          let stale = false;
+          if (highlight) {
+            if (!haveHl) stale = true;
+            else {
+              const h = paras.items[i].font.highlightColor;
+              const hu = h == null ? null : String(h).toUpperCase();
+              stale = hu === "" || hu === YELLOW || hu === TURQUOISE;
+            }
+          }
+          if (hasBad || stale) plan.push([i, hasBad, stale]);
+        }
+        setStatus("Checking… found " + plan.length + " paragraph" + (plan.length === 1 ? "" : "s") + " to look at");
+        await tick();
 
-          // Classify every range; remember which ones need a highlight change.
-          const todo = [];
+        // Phase 2 (slower): only for those paragraphs, get the word ranges from Word.
+        for (let b = 0; b < plan.length; b += BATCH) {
+          const slice = plan.slice(b, b + BATCH);
+          const staleOf = new Map(slice.map(([i, , st]) => [i, st]));
+          const ranges = await rangesForList(ctx, paras, slice.map((x) => x[0]), stats);
+
+          const sets = [];    // [range, colour] to apply
+          const reads = [];   // ranges whose old highlight must be read before deciding
           for (const [i, items] of ranges) {
+            const stale = staleOf.get(i);
             for (let j = 0; j < items.length; j++) {
               const r = items[j];
               const text = clean(r.text);
@@ -320,7 +363,6 @@
               if (!pieces.length) continue;
               let worst = "ok";
               for (const p of pieces) {
-                words++;
                 if (p.clitic) continue;
                 if (p.status === "ok") continue;
                 if (p.status === "unknown") worst = "unknown";
@@ -330,20 +372,21 @@
                 if (!rec) { rec = { word: key, status: p.status, occ: [], next: 0, suggestions: null }; state.results.set(key, rec); }
                 rec.occ.push({ p: i, t: j, token: text, piece: p.text });
               }
-              if (highlight) { r.font.load("highlightColor"); todo.push([r, worst]); }
+              if (!highlight) continue;
+              if (worst !== "ok") sets.push([r, worst === "unknown" ? YELLOW : TURQUOISE]);
+              else if (stale) { r.font.load("highlightColor"); reads.push(r); }
             }
           }
-          if (highlight && todo.length) {
-            await ctx.sync();
-            for (const [r, worst] of todo) {
-              const cur = (r.font.highlightColor || "").toUpperCase();
-              const want = worst === "unknown" ? YELLOW : worst === "points" ? TURQUOISE : null;
-              if (want) { if (cur !== want) r.font.highlightColor = want; }
-              else if (cur === YELLOW || cur === TURQUOISE) r.font.highlightColor = null;
+          if (highlight && (sets.length || reads.length)) {
+            if (reads.length) await ctx.sync();
+            for (const [r, colour] of sets) r.font.highlightColor = colour;
+            for (const r of reads) {
+              const c = (r.font.highlightColor || "").toUpperCase();
+              if (c === YELLOW || c === TURQUOISE) r.font.highlightColor = null;
             }
             await ctx.sync();
           }
-          setStatus("Checking… " + end + " of " + n + " paragraphs");
+          setStatus("Checking… " + Math.min(b + BATCH, plan.length) + " of " + plan.length + " paragraphs");
           await tick();
         }
       });
@@ -548,15 +591,15 @@
    * Inside a Word.run: find the word at the cursor (or the word that is selected).
    * Returns { piece, token } where token is the Word range of the word, or null.
    */
-  async function locateWordAtSelection(ctx) {
+  async function locateWordAtSelection(ctx, withToken) {
     const sel = ctx.document.getSelection();
     const para = sel.paragraphs.getFirst();
     const toCursor = para.getRange("Start").expandTo(sel.getRange("Start"));
-    const toks = wordRanges(para);
+    const toks = withToken ? wordRanges(para) : null;
     sel.load("text");
     para.load("text");
     toCursor.load("text");
-    toks.load("text");
+    if (toks) toks.load("text");
     await ctx.sync();
 
     const selText = sel.text || "";
@@ -567,6 +610,7 @@
     const piece = state.checker.checkText(ptext).find((p) =>
       collapsed ? (offset >= p.start && offset <= p.end) : (offset >= p.start && offset < p.end));
     if (!piece || piece.clitic) return null;
+    if (!toks) return { piece, token: null };   // display only: no need for Word's word ranges
 
     // The word range that contains the piece (tokens appear in paragraph order).
     let pos = 0, token = null;
@@ -592,24 +636,16 @@
     selRunning = true;
     try {
       const loc = await runWord(async (ctx) => {
-        const l = await locateWordAtSelection(ctx);
+        const l = await locateWordAtSelection(ctx, false);
         return l ? { text: l.piece.text, status: l.piece.status } : null;
       });
       if (!loc || loc.status === "ok") { hideCurrent(); }
       else {
         const word = YiddishChecker.nfc(loc.text);
         if (word !== cur.word) {
-          const seq = ++curSeq;
+          curSeq++;
           cur.word = word;
-          cur.status = loc.status;
-          cur.suggestions = [];
-          $("current").style.display = "block";
-          $("curWord").textContent = word;
-          $("curSuggs").textContent = "Looking up suggestions…";
-          await tick();
-          const sugg = state.checker.suggest(word, 6);
-          if (seq !== curSeq) return;   // the word was ignored or the cursor moved meanwhile
-          cur.suggestions = sugg;
+          cur.suggestions = state.checker.suggest(word, 6);
         }
         cur.status = loc.status;
         renderCurrent();
@@ -628,7 +664,7 @@
     let done = false;
     try {
       await runWord(async (ctx) => {
-        const loc = await locateWordAtSelection(ctx);
+        const loc = await locateWordAtSelection(ctx, true);
         if (!loc || !loc.token || YiddishChecker.nfc(loc.piece.text) !== want) return;
         const h = loc.token.search(loc.piece.text, { matchCase: true });
         h.load("text");
@@ -653,7 +689,7 @@
     try {
       if (state.settings.highlight) {
         await runWord(async (ctx) => {
-          const loc = await locateWordAtSelection(ctx);
+          const loc = await locateWordAtSelection(ctx, true);
           if (!loc || !loc.token) return;
           const h = loc.token.search(loc.piece.text, { matchCase: true });
           h.load("text");

@@ -5,7 +5,7 @@
  *   - Hebrew hyphen (maqaf ־) and ASCII hyphens separate words
  *   - apostrophe contractions (ס׳איז): whole word, or clitic + listed word
  *   - optional folding of װ/ײ/ױ to וו/יי/וי
- *   - suggestions via a BK-tree (built on first use)
+ *   - suggestions via a length-bucketed scan with early-exit edit distance
  */
 (function (root, factory) {
   if (typeof module === "object" && module.exports) module.exports = factory();
@@ -54,6 +54,34 @@
     return prev[bl];
   }
 
+  // Edit distance that gives up as soon as it must exceed `max` (returns max+1).
+  // Reuses two typed arrays, so scanning many candidates allocates nothing.
+  let _r0 = new Int32Array(64), _r1 = new Int32Array(64);
+  function boundedLev(a, b, max) {
+    const al = a.length, bl = b.length;
+    if (al - bl > max || bl - al > max) return max + 1;
+    if (bl + 1 > _r0.length) { _r0 = new Int32Array(bl + 16); _r1 = new Int32Array(bl + 16); }
+    let prev = _r0, cur = _r1;
+    for (let j = 0; j <= bl; j++) prev[j] = j;
+    for (let i = 1; i <= al; i++) {
+      cur[0] = i;
+      let rowMin = i;
+      const ac = a.charCodeAt(i - 1);
+      for (let j = 1; j <= bl; j++) {
+        let v = prev[j] + 1;
+        const ins = cur[j - 1] + 1;
+        if (ins < v) v = ins;
+        const sub = prev[j - 1] + (ac === b.charCodeAt(j - 1) ? 0 : 1);
+        if (sub < v) v = sub;
+        cur[j] = v;
+        if (v < rowMin) rowMin = v;
+      }
+      if (rowMin > max) return max + 1;
+      const t = prev; prev = cur; cur = t;
+    }
+    return prev[bl] > max ? max + 1 : prev[bl];
+  }
+
   class Checker {
     /**
      * options: { fold: bool, ignorePoints: bool, clitics: ["ס","מ"] }
@@ -67,7 +95,8 @@
       this.strict = new Set();    // comparison forms
       this.looseMap = new Map();  // point-less comparison form -> [entries]
       this.personal = new Set();  // user's own additions (comparison forms)
-      this._tree = null;
+      this._byLen = null;         // point-less keys grouped by length (built on first suggest)
+      this._sugCache = new Map(); // point-less query -> suggestions
     }
 
     setClitics(list) {
@@ -114,7 +143,8 @@
         if (!arr) this.looseMap.set(k, [orig]);
         else if (arr.indexOf(orig) < 0) arr.push(orig);
       }
-      this._tree = null;
+      this._byLen = null;
+      this._sugCache = new Map();
     }
 
     setFold(on) {
@@ -186,47 +216,45 @@
     }
 
     // ---- suggestions ------------------------------------------------------
-    _buildTree() {
-      const keys = Array.from(this.looseMap.keys());
-      let root = null;
-      for (const key of keys) {
-        if (!root) { root = { w: key, kids: {} }; continue; }
-        let node = root;
-        for (;;) {
-          const d = levenshtein(key, node.w);
-          const next = node.kids[d];
-          if (next) node = next;
-          else { node.kids[d] = { w: key, kids: {} }; break; }
-        }
+    // Candidates are grouped by length, so only words within 2 letters of the
+    // query's length are compared, and each comparison stops early.
+    _buildIndex() {
+      const byLen = new Map();
+      for (const key of this.looseMap.keys()) {
+        let arr = byLen.get(key.length);
+        if (!arr) byLen.set(key.length, (arr = []));
+        arr.push(key);
       }
-      this._tree = root || { w: "", kids: {} };
+      this._byLen = byLen;
     }
 
     /** Up to `limit` list words within edit distance 2 (vowel points ignored). */
     suggest(word, limit) {
       limit = limit || 6;
-      if (!this._tree) this._buildTree();
       const q = this.loose(word);
+      const ck = q + "|" + limit;
+      const hit = this._sugCache.get(ck);
+      if (hit) return hit.slice();
+      if (!this._byLen) this._buildIndex();
       const found = [];
-      const stack = [this._tree];
-      while (stack.length) {
-        const node = stack.pop();
-        const d = levenshtein(q, node.w);
-        if (d <= 2) found.push([d, node.w]);
-        const lo = Math.max(1, d - 2), hi = d + 2;
-        for (let k = lo; k <= hi; k++) {
-          const c = node.kids[k];
-          if (c) stack.push(c);
+      for (let L = q.length - 2; L <= q.length + 2; L++) {
+        const arr = this._byLen.get(L);
+        if (!arr) continue;
+        for (let k = 0; k < arr.length; k++) {
+          const d = boundedLev(q, arr[k], 2);
+          if (d <= 2) found.push([d, arr[k]]);
         }
       }
-      found.sort((a, b) => a[0] - b[0] || (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0));
+      found.sort((x, y) => x[0] - y[0] || (x[1] < y[1] ? -1 : x[1] > y[1] ? 1 : 0));
       const out = [];
       for (const [, key] of found) {
         const forms = (this.looseMap.get(key) || []).slice().sort();
         for (const f of forms) if (out.indexOf(f) < 0) out.push(f);
         if (out.length >= limit) break;
       }
-      return out.slice(0, limit);
+      const res = out.slice(0, limit);
+      this._sugCache.set(ck, res);
+      return res.slice();
     }
   }
 
