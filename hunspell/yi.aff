@@ -1,0 +1,42 @@
+SET UTF-8
+NOSUGGEST X
+IGNORE ֿ
+ICONV 34
+ICONV יִ יִ
+ICONV ײַ ײַ
+ICONV שׁ שׁ
+ICONV שׂ שׂ
+ICONV שּׁ שּׁ
+ICONV שּׂ שּׂ
+ICONV אַ אַ
+ICONV אָ אָ
+ICONV אּ אּ
+ICONV בּ בּ
+ICONV גּ גּ
+ICONV דּ דּ
+ICONV הּ הּ
+ICONV וּ וּ
+ICONV זּ זּ
+ICONV טּ טּ
+ICONV יּ יּ
+ICONV ךּ ךּ
+ICONV כּ כּ
+ICONV לּ לּ
+ICONV מּ מּ
+ICONV נּ נּ
+ICONV סּ סּ
+ICONV ףּ ףּ
+ICONV פּ פּ
+ICONV צּ צּ
+ICONV קּ קּ
+ICONV רּ רּ
+ICONV שּ שּ
+ICONV תּ תּ
+ICONV וֹ וֹ
+ICONV בֿ בֿ
+ICONV כֿ כֿ
+ICONV פֿ פֿ
+WORDCHARS ְֱֲֳִֵֶַָֹֺֻּֿׁׂ׳'
+BREAK 2
+BREAK -
+BREAK ־
