@@ -21,7 +21,7 @@ p.add_argument("--version", default="1.0.0")
 p.add_argument("--locales", default="yi-US yi",
                help="space-separated locale codes, e.g. 'yi-US yi'")
 p.add_argument("--name", default="Yiddish Spelling Dictionary")
-p.add_argument("--id", default="org.example.yiddish.dictionary",
+p.add_argument("--id", default="local.yiddish.hunspell.dictionary.c4e9a1",
                help="unique extension identifier")
 args = p.parse_args()
 
@@ -76,9 +76,7 @@ manifest_xml = """<?xml version="1.0" encoding="UTF-8"?>
 """
 
 # make sure the generated XML is well-formed before packaging
-for label, text in (("dictionaries.xcu", dictionaries_xcu),
-                    ("description.xml", description_xml),
-                    ("manifest.xml", manifest_xml)):
+for text in (dictionaries_xcu, description_xml, manifest_xml):
     xml.dom.minidom.parseString(text.encode("utf-8"))
 
 with zipfile.ZipFile(args.out, "w", zipfile.ZIP_DEFLATED) as z:
