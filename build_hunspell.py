@@ -6,6 +6,11 @@ one or more of them, spelled-out variants (וו, וי, יי) are added too. Vari
 carry the flag X, and the .aff marks X as NOSUGGEST, so hunspell accepts the
 variants but never offers them as corrections.
 
+Apostrophes: the curly apostrophe (U+2019) and the geresh (U+05F3) are folded to
+the plain ASCII apostrophe, both in the word list and in typed text. Contractions
+with the clitic prefixes in CLITIC_PREFIXES (ס' and מ') are accepted before any
+dictionary word, via hunspell BREAK rules such as "BREAK ^ס'".
+
 Usage:  python3 build_hunspell.py [words.txt] [output_basename]
 Default: yiddish.sorted.txt -> hunspell/yi.dic and hunspell/yi.aff
 """
@@ -23,6 +28,8 @@ OUT = os.path.join(OUT_DIR, BASE)
 LIGATURES = {"\u05F0": "וו", "\u05F1": "וי", "\u05F2": "יי"}
 IGNORE_RAFE = True  # make the rafe (U+05BF, as in פֿ) optional when matching
 MAX_MIXED = 4  # words with more ligatures than this get only all-ligature / all-spelled-out forms
+APOSTROPHE_VARIANTS = "\u2019\u05F3"  # curly apostrophe, geresh: treated as a plain '
+CLITIC_PREFIXES = ["ס'", "מ'"]  # accepted in front of any dictionary word (ס'איז, מ'קען, ...)
 
 # --- read and clean the word list ---
 originals = []
@@ -30,6 +37,8 @@ seen = set()
 with open(SRC, encoding="utf-8-sig") as f:
     for line in f:
         w = unicodedata.normalize("NFC", line.strip())
+        for a in APOSTROPHE_VARIANTS:
+            w = w.replace(a, "'")
         if len(w.split()) != 1 or w in seen:
             continue
         seen.add(w)
@@ -76,7 +85,7 @@ with open(OUT + ".dic", "w", encoding="utf-8", newline="\n") as f:
     f.write(f"{len(lines)}\n" + "\n".join(lines) + "\n")
 
 marks = [chr(c) for c in range(0x05B0, 0x05BD)] + ["\u05BF", "\u05C1", "\u05C2"]
-wordchars = "".join(marks) + "\u05F3'"
+wordchars = "".join(marks) + "'" + APOSTROPHE_VARIANTS
 with open(OUT + ".aff", "w", encoding="utf-8", newline="\n") as f:
     f.write("SET UTF-8\n")
     f.write("NOSUGGEST X\n")
@@ -89,9 +98,14 @@ with open(OUT + ".aff", "w", encoding="utf-8", newline="\n") as f:
         decomposed = unicodedata.normalize("NFC", chr(cp))
         if decomposed != chr(cp):
             iconv.append(f"ICONV {chr(cp)} {decomposed}")
+    # Fold curly apostrophe and geresh to the plain apostrophe used in the .dic.
+    for a in APOSTROPHE_VARIANTS:
+        iconv.append(f"ICONV {a} '")
     f.write(f"ICONV {len(iconv)}\n" + "\n".join(iconv) + "\n")
     f.write(f"WORDCHARS {wordchars}\n")
-    f.write("BREAK 2\nBREAK -\nBREAK \u05BE\n")
+    # Break at hyphen and maqaf, and strip a leading clitic (ס'איז -> איז).
+    breaks = ["-", "\u05BE"] + ["^" + c for c in CLITIC_PREFIXES]
+    f.write(f"BREAK {len(breaks)}\n" + "".join(f"BREAK {b}\n" for b in breaks))
 
 n_var = sum(entries.values())
 print(f"{len(originals)} listed words + {n_var} generated variants = {len(lines)} entries")
