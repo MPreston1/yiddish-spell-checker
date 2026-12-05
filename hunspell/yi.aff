@@ -1,7 +1,7 @@
 SET UTF-8
 NOSUGGEST X
 IGNORE ֿ
-ICONV 34
+ICONV 36
 ICONV יִ יִ
 ICONV ײַ ײַ
 ICONV שׁ שׁ
@@ -36,7 +36,11 @@ ICONV וֹ וֹ
 ICONV בֿ בֿ
 ICONV כֿ כֿ
 ICONV פֿ פֿ
-WORDCHARS ְֱֲֳִֵֶַָֹֺֻּֿׁׂ׳'
-BREAK 2
+ICONV ’ '
+ICONV ׳ '
+WORDCHARS ְֱֲֳִֵֶַָֹֺֻּֿׁׂ'’׳
+BREAK 4
 BREAK -
 BREAK ־
+BREAK ^ס'
+BREAK ^מ'
