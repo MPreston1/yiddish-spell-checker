@@ -1,6 +1,5 @@
 SET UTF-8
 NOSUGGEST X
-IGNORE ֿ
 ICONV 36
 ICONV יִ יִ
 ICONV ײַ ײַ
@@ -44,3 +43,27 @@ BREAK -
 BREAK ־
 BREAK ^ס'
 BREAK ^מ'
+TRY עארינטקַדספלגָושןֿבּמצײװױכזהםךחתִץףׂ
+REP 22
+REP אַ אָ
+REP אָ אַ
+REP ײ ײַ
+REP ײַ ײ
+REP פ פּ
+REP פּ פ
+REP פּ פֿ
+REP פֿ פּ
+REP ח כ
+REP כ ח
+REP ת ס
+REP ס ת
+REP כ$ ך
+REP מ$ ם
+REP נ$ ן
+REP פ$ ף
+REP צ$ ץ
+REP ך כ
+REP ם מ
+REP ן נ
+REP ף פ
+REP ץ צ
