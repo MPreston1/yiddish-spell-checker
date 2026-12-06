@@ -71,18 +71,31 @@ ligatures get only the all-ligature and all-spelled-out forms.
 
 A word that is listed in your word list always wins over a generated variant.
 
+#### Optional rafe
+
+The rafe (U+05BF, as in פֿ) is optional when typing. For every entry that
+contains one, including the ligature variants above, a variant with the rafe
+removed is added. Both spellings are accepted and only the rafe form is
+suggested. Controlled by `RAFE_OPTIONAL`.
+
+This replaces hunspell's `IGNORE` rule, which also accepts a missing rafe but
+strips it from suggestions as well, so suggested words came out without it.
+
+The trade-off is that matching is now one-way. A word typed without any rafe is
+accepted, but if the word list itself omits a rafe where it belongs, that word
+is flagged when typed with the rafe. Words typed with only some of their rafes
+are also flagged, and the suggestion shows the correct form.
+
 #### Variants are accepted but never suggested
 
-Generated variants are written to `yi.dic` with the flag `X`, and `yi.aff`
-declares `NOSUGGEST X`. Hunspell therefore accepts either spelling as correct,
-but only offers the ligature form as a correction.
+Generated variants (ligature and rafe-less) are written to `yi.dic` with the
+flag `X`, and `yi.aff` declares `NOSUGGEST X`. Hunspell therefore accepts either
+spelling as correct, but only offers the listed form as a correction.
 
 #### The generated `.aff` file
 
 - `SET UTF-8`
 - `NOSUGGEST X` (see above)
-- `IGNORE ֿ` (the rafe, U+05BF, as in פֿ), so a missing or extra rafe doesn't
-  cause a false error. Controlled by `IGNORE_RAFE`.
 - `ICONV` rules mapping single-codepoint presentation forms (U+FB1D–U+FB4F,
   e.g. U+FB4E פֿ, U+FB2E אַ) to the NFC base letter + combining mark used in
   the `.dic`. Text typed with presentation forms is therefore still matched.
@@ -93,6 +106,11 @@ but only offers the ligature form as a correction.
   part of a word.
 - `BREAK` rules: words are split at hyphens and at the maqaf (U+05BE), and a
   leading clitic is stripped (see below).
+- `TRY`: the letters and vowel points of the word list, most frequent first
+  (counted over the listed words). Hunspell uses these when
+  guessing a missing or wrong letter, so suggestions favor common Yiddish
+  letters. It is regenerated on every build, so there is nothing to maintain.
+- `REP`: common confusions from `REP_PAIRS` (see "Improving suggestions").
 
 A literal `/` in a word is escaped as `\/` in the `.dic`, since `/` introduces
 flags.
@@ -122,6 +140,42 @@ Things to know:
 - If you later prefer precise control, add the specific contractions to the
   word list instead and remove the prefix from `CLITIC_PREFIXES`.
 
+### Improving suggestions
+
+Two parts of the `.aff` shape the suggestions LibreOffice offers:
+
+- **`TRY`** is computed automatically from the word list (see above).
+- **`REP`** pairs come from `REP_PAIRS` near the top of the script. Each pair is
+  `(typed, suggested)`. If swapping one for the other turns a misspelling into a
+  listed word, that suggestion is ranked first. A `$` at the end of the first
+  string anchors it to the end of a word.
+
+The default `REP_PAIRS` is a starting set, not a tested one:
+
+| Group | Pairs |
+|---|---|
+| Alef points | אַ ↔ אָ |
+| Tsvey yudn | ײ ↔ ײַ |
+| Pe | פ ↔ פּ, פּ ↔ פֿ |
+| Hebrew-component vs phonetic | ח ↔ כ, ת ↔ ס |
+| Final forms | כ מ נ פ צ at the end of a word → ך ם ן ף ץ, and each final form → its regular letter |
+
+Remove pairs that don't match the mistakes you actually see and add your own.
+Because a `REP` suggestion only appears when the result is a listed word,
+unneeded pairs are mostly harmless, but they can push better suggestions down.
+
+To check suggestions outside LibreOffice, use hunspell directly:
+
+```bash
+echo "word" | LC_ALL=C.UTF-8 hunspell -d hunspell/yi -i utf-8 -a
+```
+
+The UTF-8 locale and `-i utf-8` matter. Without them hunspell may not recognize
+Hebrew letters as part of a word and prints nothing for them.
+
+After rebuilding, reinstall the `.oxt` with a bumped `--version` to see the
+change in LibreOffice.
+
 ### Settings you can change
 
 Constants near the top of the script:
@@ -129,10 +183,11 @@ Constants near the top of the script:
 | Constant | Default | Effect |
 |---|---|---|
 | `LIGATURES` | װ ױ ײ map | Which letters are expanded, and into what |
-| `IGNORE_RAFE` | `True` | Make the rafe optional when matching |
+| `RAFE_OPTIONAL` | `True` | Also accept words typed without the rafe (rafe-less variants are never suggested) |
 | `MAX_MIXED` | `4` | Ligature count above which only all/none variants are generated |
 | `APOSTROPHE_VARIANTS` | curly apostrophe, geresh | Characters folded to a plain `'` |
 | `CLITIC_PREFIXES` | `ס'`, `מ'` | Prefixes accepted before any dictionary word |
+| `REP_PAIRS` | see "Improving suggestions" | Confusions ranked first in suggestions |
 | `OUT_DIR` | `"hunspell"` | Output subfolder |
 
 ### Packaging for LibreOffice
@@ -338,5 +393,5 @@ separate matching code, so they won't always agree:
 | Word list | Built from `yiddish.sorted.txt` | `yiddish.uspell.dat` |
 | Ligatures װ/ײ/ױ | Both spellings added to the `.dic` | Optional folding at comparison time |
 | Contractions | `BREAK ^ס'` rules for `ס'` and `מ'` | Contraction-letters setting (default `ס,מ`) |
-| Vowel points | Rafe optional via `IGNORE` | Optional: ignore points entirely, or flag points-only differences |
+| Vowel points | Rafe optional via rafe-less variants | Optional: ignore points entirely, or flag points-only differences |
 | Used in | LibreOffice (and other hunspell hosts) | Microsoft Word |

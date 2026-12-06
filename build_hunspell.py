@@ -11,10 +11,18 @@ the plain ASCII apostrophe, both in the word list and in typed text. Contraction
 with the clitic prefixes in CLITIC_PREFIXES (ס' and מ') are accepted before any
 dictionary word, via hunspell BREAK rules such as "BREAK ^ס'".
 
+The rafe (U+05BF, as in פֿ) is optional when typing: for every word containing one,
+a variant without it is added (also flagged X), so both spellings are accepted but
+only the rafe form is ever suggested.
+
+Suggestions: the .aff gets a TRY line (letters and points ordered by how often they
+occur in the word list) and REP pairs (common confusions, listed in REP_PAIRS).
+
 Usage:  python3 build_hunspell.py [words.txt] [output_basename]
 Default: yiddish.sorted.txt -> hunspell/yi.dic and hunspell/yi.aff
 """
 import itertools
+from collections import Counter
 import os
 import sys
 import unicodedata
@@ -26,10 +34,42 @@ os.makedirs(OUT_DIR, exist_ok=True)
 OUT = os.path.join(OUT_DIR, BASE)
 
 LIGATURES = {"\u05F0": "וו", "\u05F1": "וי", "\u05F2": "יי"}
-IGNORE_RAFE = True  # make the rafe (U+05BF, as in פֿ) optional when matching
+RAFE = "\u05BF"  # the rafe, as in פֿ
+RAFE_OPTIONAL = True  # also accept words typed without the rafe (variants are never suggested)
 MAX_MIXED = 4  # words with more ligatures than this get only all-ligature / all-spelled-out forms
 APOSTROPHE_VARIANTS = "\u2019\u05F3"  # curly apostrophe, geresh: treated as a plain '
 CLITIC_PREFIXES = ["ס'", "מ'"]  # accepted in front of any dictionary word (ס'איז, מ'קען, ...)
+
+# --- suggestion tuning ---
+# REP pairs: (typed, suggested) substrings that are often confused. If replacing one
+# with the other turns a misspelling into a listed word, that suggestion is ranked first.
+# A "$" at the end of the first string means "at the end of the word".
+# This is a starting set: remove pairs that don't match your real mistakes, add your own.
+ALEF, PE, PASEKH, KOMETS, DAGESH = "\u05D0", "\u05E4", "\u05B7", "\u05B8", "\u05BC"
+YUDYUD = "\u05F2"  # ײ
+REP_PAIRS = [
+    # pasekh / komets on alef
+    (ALEF + PASEKH, ALEF + KOMETS),
+    (ALEF + KOMETS, ALEF + PASEKH),
+    # tsvey yudn with / without the pasekh
+    (YUDYUD, YUDYUD + PASEKH),
+    (YUDYUD + PASEKH, YUDYUD),
+    # pe with dagesh (p) / rafe (f) / neither
+    (PE, PE + DAGESH),
+    (PE + DAGESH, PE),
+    (PE + DAGESH, PE + RAFE),
+    (PE + RAFE, PE + DAGESH),
+    # Hebrew-component vs phonetic spelling
+    ("\u05D7", "\u05DB"),  # ח -> כ
+    ("\u05DB", "\u05D7"),  # כ -> ח
+    ("\u05EA", "\u05E1"),  # ת -> ס
+    ("\u05E1", "\u05EA"),  # ס -> ת
+    # final forms: regular letter at the end of a word -> final form, and back
+    ("\u05DB$", "\u05DA"), ("\u05DE$", "\u05DD"), ("\u05E0$", "\u05DF"),
+    ("\u05E4$", "\u05E3"), ("\u05E6$", "\u05E5"),
+    ("\u05DA", "\u05DB"), ("\u05DD", "\u05DE"), ("\u05DF", "\u05E0"),
+    ("\u05E3", "\u05E4"), ("\u05E5", "\u05E6"),
+]
 
 # --- read and clean the word list ---
 originals = []
@@ -79,6 +119,12 @@ for w in originals:
         if v not in entries:  # a real listed word always wins over a generated variant
             entries[v] = True
 
+if RAFE_OPTIONAL:  # rafe-less spellings of every entry, including the ligature variants
+    for w in list(entries):
+        v = unicodedata.normalize("NFC", w.replace(RAFE, ""))
+        if v != w and v not in entries:
+            entries[v] = True
+
 lines = sorted(esc(w) + ("/X" if is_var else "") for w, is_var in entries.items())
 
 with open(OUT + ".dic", "w", encoding="utf-8", newline="\n") as f:
@@ -89,8 +135,6 @@ wordchars = "".join(marks) + "'" + APOSTROPHE_VARIANTS
 with open(OUT + ".aff", "w", encoding="utf-8", newline="\n") as f:
     f.write("SET UTF-8\n")
     f.write("NOSUGGEST X\n")
-    if IGNORE_RAFE:
-        f.write("IGNORE \u05BF\n")
     # Typed text may contain single-codepoint presentation forms (e.g. U+FB4E פֿ,
     # U+FB2E אַ). The .dic uses NFC (base letter + combining mark), so convert on input.
     iconv = []
@@ -106,6 +150,21 @@ with open(OUT + ".aff", "w", encoding="utf-8", newline="\n") as f:
     # Break at hyphen and maqaf, and strip a leading clitic (ס'איז -> איז).
     breaks = ["-", "\u05BE"] + ["^" + c for c in CLITIC_PREFIXES]
     f.write(f"BREAK {len(breaks)}\n" + "".join(f"BREAK {b}\n" for b in breaks))
+
+    # TRY: characters hunspell tries when guessing missing or wrong letters, most
+    # frequent first (counted over the listed words).
+    freq = Counter(
+        c for w in originals for c in w
+        if unicodedata.category(c) in ("Lo", "Mn")
+    )
+    f.write("TRY " + "".join(c for c, _ in freq.most_common()) + "\n")
+
+    # REP: common confusions, ranked first when they produce a listed word.
+    reps = []
+    for a, b in REP_PAIRS:
+        a, b = unicodedata.normalize("NFC", a), unicodedata.normalize("NFC", b)
+        reps.append(f"REP {a} {b}")
+    f.write(f"REP {len(reps)}\n" + "\n".join(reps) + "\n")
 
 n_var = sum(entries.values())
 print(f"{len(originals)} listed words + {n_var} generated variants = {len(lines)} entries")
